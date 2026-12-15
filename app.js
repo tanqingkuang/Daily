@@ -15,7 +15,12 @@ const statsFilters = {
   excludedWorkItems: new Set(),
 };
 let persistenceMode = "browser";
-let dataFilePath = "daily-data.json";
+function storageNotice(message, retry = false) {
+  const notice = document.querySelector("#storage-notice");
+  notice.hidden = !message;
+  notice.querySelector("span").textContent = message || "";
+  document.querySelector("#retry-load").hidden = !retry;
+}
 
 function loadState() {
   try {
@@ -56,14 +61,10 @@ function setPersistenceStatus(message, mode = persistenceMode) {
 
 async function loadStateFromStorage() {
   if (window.dailyWorkStorage) {
-    try {
-      persistenceMode = "desktop";
-      dataFilePath = await window.dailyWorkStorage.getDataFile();
-      setPersistenceStatus("桌面应用自动保存", "desktop");
-      return normalizeState(await window.dailyWorkStorage.loadState());
-    } catch {
-      persistenceMode = "browser";
-    }
+    persistenceMode = "desktop";
+    const loaded = await window.dailyWorkStorage.loadState();
+    setPersistenceStatus("桌面应用自动保存");
+    return normalizeState(loaded);
   }
 
   if (window.location.protocol !== "file:") {
@@ -84,8 +85,7 @@ async function loadStateFromStorage() {
   return normalizeState(loadState());
 }
 
-async function writeState() {
-  const payload = normalizeState(state);
+async function writeState(payload) {
   if (persistenceMode === "desktop") {
     await window.dailyWorkStorage.saveState(payload);
     setPersistenceStatus("已保存到 JSON", "desktop");
@@ -109,20 +109,55 @@ async function writeState() {
   setPersistenceStatus("已保存到浏览器", "browser");
 }
 
-async function saveState() {
-  setPersistenceStatus("正在保存...");
-  await writeState();
+function showMessage(message, needsConfirmation = false) {
+  const dialog = document.querySelector("#message-dialog");
+  dialog.querySelector("p").textContent = message;
+  dialog.querySelector("[value=cancel]").hidden = !needsConfirmation;
+  dialog.returnValue = "";
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+    dialog.showModal();
+  });
 }
 
-async function persistAndRefresh(afterRefresh) {
+let saving = false;
+let replacingFile = false;
+window.dailyWorkStorage?.onReplacing(() => {
+  if (saving) replacingFile = true;
+});
+
+async function saveChanges(changes) {
+  if (saving) return false;
+  saving = true;
+  replacingFile = false;
+  const buttons = document.querySelectorAll(".entry-panel :is(input, textarea, select, button), #timeline-date, [data-action]");
+  buttons.forEach((button) => { button.disabled = true; });
+  setPersistenceStatus("正在保存...");
+  const started = performance.now();
+  const slow = setInterval(() => {
+    const seconds = Math.floor((performance.now() - started) / 1000);
+    const stage = replacingFile ? "正在替换数据文件" : "正在写入记录";
+    storageNotice(`${stage}，已等待 ${seconds} 秒。请勿关闭窗口，仍可查看统计。`);
+  }, 1000);
   try {
-    await saveState();
+    const next = { ...state, ...changes };
+    await writeState(next);
+    state = next;
+    return true;
   } catch {
-    alert("保存失败。请确认本地服务仍在运行，然后再试一次。");
+    clearInterval(slow);
+    storageNotice();
     setPersistenceStatus("保存失败");
+    await showMessage(replacingFile
+      ? "保存失败，无法替换数据文件。请检查文件占用和目录权限，然后重试。"
+      : "保存失败，变更未生效。请检查数据文件所在目录是否可写，然后重试。");
+    return false;
+  } finally {
+    clearInterval(slow);
+    storageNotice();
+    saving = false;
+    buttons.forEach((button) => { button.disabled = false; });
   }
-  refreshUi();
-  if (typeof afterRefresh === "function") afterRefresh();
 }
 
 function todayString() {
@@ -322,15 +357,21 @@ function renderWorkItems() {
     return;
   }
 
+  const typeCounts = new Map();
+  const itemCounts = new Map();
+  for (const { type, workItemId } of state.records) {
+    typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
+    itemCounts.set(workItemId, (itemCounts.get(workItemId) ?? 0) + 1);
+  }
   map.innerHTML = state.workTypes
     .map((type) => {
       const typeItems = getWorkItemsForType(type);
-      const typeCount = state.records.filter((record) => record.type === type).length;
+      const typeCount = typeCounts.get(type) ?? 0;
       const itemsHtml =
         typeItems.length > 0
           ? typeItems
               .map((item) => {
-                const count = state.records.filter((record) => record.workItemId === item.id).length;
+                const count = itemCounts.get(item.id) ?? 0;
                 return `
                   <article class="work-map-item">
                     <div class="work-map-title-row">
@@ -642,18 +683,31 @@ function buildExportMarkdown() {
   return lines.join("\n").trim();
 }
 
-function refreshUi() {
-  renderTypeSelects();
-  renderWorkItemSelect();
-  renderWorkTypes();
-  renderWorkItems();
-  renderTimeline();
-  renderMiniTimeline();
-  renderStats();
-  updateSummary();
-  if (window.lucide) {
-    window.lucide.createIcons();
+// 只在数据变化后首次打开对应页面时重建列表。
+const viewRenderers = {
+  record: renderMiniTimeline,
+  timeline: renderTimeline,
+  stats: renderStats,
+  "work-items": renderWorkItems,
+};
+const dirtyViews = new Set();
+
+function renderCurrentView() {
+  const name = document.querySelector(".nav-item.active").dataset.view;
+  if (!dirtyViews.has(name)) return;
+  viewRenderers[name]();
+  dirtyViews.delete(name);
+}
+
+function refreshUi({ recordsOnly = false } = {}) {
+  if (!recordsOnly) {
+    renderTypeSelects();
+    renderWorkItemSelect();
+    renderWorkTypes();
   }
+  updateSummary();
+  Object.keys(viewRenderers).forEach((name) => dirtyViews.add(name));
+  renderCurrentView();
 }
 
 function switchView(viewName) {
@@ -663,6 +717,7 @@ function switchView(viewName) {
   document.querySelectorAll(".view").forEach((view) => {
     view.classList.toggle("active", view.id === `${viewName}-view`);
   });
+  renderCurrentView();
 }
 
 function resetEntryForm(defaultStart) {
@@ -701,9 +756,9 @@ function editRecord(id) {
 }
 
 async function deleteRecord(id) {
-  if (!confirm("确认删除这条工作记录？")) return;
-  state.records = state.records.filter((record) => record.id !== id);
-  await persistAndRefresh();
+  if (!(await showMessage("确认删除这条工作记录？", true))) return;
+  if (!(await saveChanges({ records: state.records.filter((record) => record.id !== id) }))) return;
+  refreshUi({ recordsOnly: true });
 }
 
 function resetWorkItemForm() {
@@ -732,12 +787,12 @@ function editWorkItem(id) {
 async function deleteWorkItem(id) {
   const used = state.records.some((record) => record.workItemId === id);
   if (used) {
-    alert("这个关联工作已经被记录引用，不能直接删除。可以先编辑名称，或者删除相关记录后再删。");
+    await showMessage("这个关联工作已经被记录引用，不能直接删除。可以先编辑名称，或者删除相关记录后再删。");
     return;
   }
-  if (!confirm("确认删除这个关联工作？")) return;
-  state.workItems = state.workItems.filter((item) => item.id !== id);
-  await persistAndRefresh();
+  if (!(await showMessage("确认删除这个关联工作？", true))) return;
+  if (!(await saveChanges({ workItems: state.workItems.filter((item) => item.id !== id) }))) return;
+  refreshUi();
 }
 
 function resetWorkTypeForm() {
@@ -761,17 +816,17 @@ async function deleteWorkType(type) {
   const usedByRecords = state.records.some((record) => record.type === type);
   const usedByWorkItems = state.workItems.some((item) => item.defaultType === type);
   if (usedByRecords || usedByWorkItems) {
-    alert("这个工作类型已经被记录或关联工作引用，不能直接删除。可以先编辑名称，或调整相关数据后再删。");
+    await showMessage("这个工作类型已经被记录或关联工作引用，不能直接删除。可以先编辑名称，或调整相关数据后再删。");
     return;
   }
   if (state.workTypes.length <= 1) {
-    alert("至少需要保留一个工作类型。");
+    await showMessage("至少需要保留一个工作类型。");
     return;
   }
-  if (!confirm("确认删除这个工作类型？")) return;
-  state.workTypes = state.workTypes.filter((item) => item !== type);
+  if (!(await showMessage("确认删除这个工作类型？", true))) return;
+  if (!(await saveChanges({ workTypes: state.workTypes.filter((item) => item !== type) }))) return;
   resetWorkTypeForm();
-  await persistAndRefresh();
+  refreshUi();
 }
 
 function openExportModal() {
@@ -805,34 +860,39 @@ function bindEvents() {
     button.addEventListener("click", () => switchView(button.dataset.view));
   });
 
-  document.querySelector("#cancel-entry-edit").addEventListener("click", resetEntryForm);
+  document.querySelector("#cancel-entry-edit").addEventListener("click", () => resetEntryForm());
 
   document.querySelector("#entry-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (saving) return;
     const form = event.currentTarget;
     const formData = new FormData(form);
     const id = formData.get("recordId");
+    if (!formData.get("date")) {
+      await showMessage("请选择记录日期。");
+      return;
+    }
     if (!formData.get("type")) {
-      alert("请先在“关联工作”页面新建一个工作类型。");
+      await showMessage("请先在“关联工作”页面新建一个工作类型。");
       return;
     }
     if (!formData.get("workItemId")) {
-      alert("请先在“关联工作”页面为当前工作类型新建一个关联工作。");
+      await showMessage("请先在“关联工作”页面为当前工作类型新建一个关联工作。");
       return;
     }
     const selectedWorkItem = getWorkItem(formData.get("workItemId"));
     if (!selectedWorkItem || selectedWorkItem.defaultType !== formData.get("type")) {
-      alert("请选择当前工作类型下的关联工作。");
+      await showMessage("请选择当前工作类型下的关联工作。");
       return;
     }
     if (!formData.get("content").trim()) {
-      alert("请填写工作内容。");
+      await showMessage("请填写工作内容。");
       return;
     }
     const startTime = normalizeTime(formData.get("start"));
     const endTime = normalizeTime(formData.get("end"));
     if (!startTime || !endTime) {
-      alert("请填写有效的时间，例如 9:00、09:00 或 9:5。");
+      await showMessage("请填写有效的时间，例如 9:00、09:00 或 9:5。");
       return;
     }
     const nextRecord = {
@@ -846,23 +906,14 @@ function bindEvents() {
       end: endTime,
     };
 
-    if (id) {
-      state.records = state.records.map((record) => (record.id === id ? nextRecord : record));
-    } else {
-      state.records.push(nextRecord);
-    }
-
+    const records = id
+      ? state.records.map((record) => (record.id === id ? nextRecord : record))
+      : [...state.records, nextRecord];
+    if (!(await saveChanges({ records }))) return;
     document.querySelector("#timeline-date").value = nextRecord.date;
-    try {
-      await saveState();
-    } catch {
-      alert("保存失败。请确认本地服务仍在运行，然后再试一次。");
-      setPersistenceStatus("保存失败");
-      return;
-    }
     // 新增成功后，把结束时间同步为下一条的开始时间，下次只需改结束时间
     resetEntryForm(id ? undefined : nextRecord.end);
-    refreshUi();
+    refreshUi({ recordsOnly: true });
     // 编辑已有记录后回到时间线；新增后留在记录页，便于连续录入
     if (id) {
       switchView("timeline");
@@ -871,16 +922,17 @@ function bindEvents() {
 
   document.querySelector("#work-item-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (saving) return;
     const form = event.currentTarget;
     const formData = new FormData(form);
     const id = formData.get("workItemId");
     const name = formData.get("name").trim();
     if (state.workTypes.length === 0) {
-      alert("请先新建一个工作类型。");
+      await showMessage("请先新建一个工作类型。");
       return;
     }
     if (!name) {
-      alert("请填写关联工作名称。");
+      await showMessage("请填写关联工作名称。");
       return;
     }
     const item = {
@@ -890,19 +942,10 @@ function bindEvents() {
       description: formData.get("description").trim(),
     };
 
-    if (id) {
-      state.workItems = state.workItems.map((workItem) => (workItem.id === id ? item : workItem));
-    } else {
-      state.workItems.push(item);
-    }
-
-    try {
-      await saveState();
-    } catch {
-      alert("保存失败。请确认本地服务仍在运行，然后再试一次。");
-      setPersistenceStatus("保存失败");
-      return;
-    }
+    const workItems = id
+      ? state.workItems.map((workItem) => (workItem.id === id ? item : workItem))
+      : [...state.workItems, item];
+    if (!(await saveChanges({ workItems }))) return;
     refreshUi();
     document.querySelector('#entry-form select[name="type"]').value = item.defaultType;
     renderWorkItemSelect(item.id);
@@ -914,42 +957,33 @@ function bindEvents() {
 
   document.querySelector("#work-type-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (saving) return;
     const form = event.currentTarget;
     const formData = new FormData(form);
     const oldType = formData.get("oldType");
     const typeName = formData.get("typeName").trim();
 
     if (!typeName) {
-      alert("请填写工作类型名称。");
+      await showMessage("请填写工作类型名称。");
       return;
     }
 
     if (state.workTypes.includes(typeName) && typeName !== oldType) {
-      alert("这个工作类型已经存在。");
+      await showMessage("这个工作类型已经存在。");
       return;
     }
 
+    const changes = { workTypes: [...state.workTypes, typeName] };
     if (oldType) {
-      state.workTypes = state.workTypes.map((type) => (type === oldType ? typeName : type));
-      state.records = state.records.map((record) => ({
-        ...record,
-        type: record.type === oldType ? typeName : record.type,
-      }));
-      state.workItems = state.workItems.map((item) => ({
-        ...item,
-        defaultType: item.defaultType === oldType ? typeName : item.defaultType,
-      }));
-    } else {
-      state.workTypes.push(typeName);
+      changes.workTypes = state.workTypes.map((type) => (type === oldType ? typeName : type));
+      changes.records = state.records.map((record) =>
+        record.type === oldType ? { ...record, type: typeName } : record
+      );
+      changes.workItems = state.workItems.map((item) =>
+        item.defaultType === oldType ? { ...item, defaultType: typeName } : item
+      );
     }
-
-    try {
-      await saveState();
-    } catch {
-      alert("保存失败。请确认本地服务仍在运行，然后再试一次。");
-      setPersistenceStatus("保存失败");
-      return;
-    }
+    if (!(await saveChanges(changes))) return;
     resetWorkTypeForm();
     refreshUi();
   });
@@ -1000,7 +1034,7 @@ function bindEvents() {
 
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
-    if (!button) return;
+    if (!button || saving) return;
     const { action, id } = button.dataset;
     if (action === "edit-record") editRecord(id);
     if (action === "delete-record") await deleteRecord(id);
@@ -1023,17 +1057,28 @@ function bindEvents() {
 }
 
 async function init() {
-  state = await loadStateFromStorage();
-  const today = todayString();
-  document.querySelector("#timeline-date").value = today;
-  document.querySelector("#stats-start-date").value = today;
-  document.querySelector("#stats-end-date").value = today;
-  renderTypeSelects();
-  resetEntryForm();
-  resetWorkItemForm();
-  resetWorkTypeForm();
+  storageNotice("正在读取工作记录…");
+  try {
+    state = await loadStateFromStorage();
+    const today = todayString();
+    document.querySelector("#timeline-date").value = today;
+    document.querySelector("#stats-start-date").value = today;
+    document.querySelector("#stats-end-date").value = today;
+    renderTypeSelects();
+    resetEntryForm();
+    resetWorkItemForm();
+    resetWorkTypeForm();
+    refreshUi();
+    window.lucide?.createIcons();
+  } catch {
+    setPersistenceStatus("读取失败");
+    storageNotice("无法读取工作记录，请检查 JSON 文件和同步状态后重试。", true);
+    return;
+  }
   bindEvents();
-  refreshUi();
+  document.querySelector(".app-shell").inert = false;
+  storageNotice();
 }
 
+document.querySelector("#retry-load").addEventListener("click", init);
 window.addEventListener("DOMContentLoaded", init);

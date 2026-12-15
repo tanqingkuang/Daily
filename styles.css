@@ -1172,3 +1172,33 @@ th {
     grid-template-columns: 76px minmax(0, 1fr) 40px;
   }
 }
+
+#message-dialog {
+  max-width: min(420px, 90vw);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px;
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+#message-dialog::backdrop { background: rgb(24 48 74 / 30%); }
+#message-dialog p { margin: 0; line-height: 1.6; }
+#message-dialog .modal-actions { justify-content: flex-end; }
+#message-dialog [hidden] { display: none; }
+
+#storage-notice {
+  position: fixed;
+  z-index: 10;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 14px 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+#retry-load { margin-left: 12px; }
+#retry-load[hidden] { display: none; }

@@ -8,14 +8,7 @@ const portableDataDir = path.join(root, ".tmp-portable-data");
 const testDataFile = path.join(portableDataDir, "test-data.json");
 
 async function switchView(page, viewName) {
-  await page.evaluate((targetView) => {
-    document.querySelectorAll(".nav-item").forEach((button) => {
-      button.classList.toggle("active", button.dataset.view === targetView);
-    });
-    document.querySelectorAll(".view").forEach((view) => {
-      view.classList.toggle("active", view.id === `${targetView}-view`);
-    });
-  }, viewName);
+  await page.locator(`.nav-item[data-view="${viewName}"]`).click();
 }
 
 async function main() {
@@ -39,9 +32,16 @@ async function main() {
   });
 
   try {
-    await page.waitForSelector("#entry-title", { timeout: 10000 });
+    await page.waitForSelector(".app-shell:not([inert]) #entry-title", { timeout: 10000 });
 
-    const today = new Date().toISOString().slice(0, 10);
+    const lastSaved = await page.evaluate(async () => {
+      const storage = window.dailyWorkStorage;
+      await Promise.all(Array.from({ length: 20 }, (_, i) => storage.saveState({ workTypes: [String(i)] })));
+      return storage.loadState();
+    });
+    assert.deepStrictEqual(lastSaved.workTypes, ["19"]);
+
+    const today = await page.evaluate(() => todayString());
     await page.evaluate((date) => {
       return window.dailyWorkStorage.saveState({
         schemaVersion: 1,
@@ -75,7 +75,7 @@ async function main() {
       });
     }, today);
     await page.reload();
-    await page.waitForSelector("#entry-title", { timeout: 10000 });
+    await page.waitForSelector(".app-shell:not([inert]) #entry-title", { timeout: 10000 });
     assert.strictEqual(await page.locator('script[src^="https://unpkg.com"]').count(), 0);
     assert(!(await page.locator(".nav-list").textContent()).includes("JSON 数据"));
 
@@ -146,7 +146,43 @@ async function main() {
     await page.locator('#entry-form textarea[name="content"]').fill("验证宽松时间输入与时间同步。");
     await page.locator('#entry-form input[name="start"]').fill("9:5");
     await page.locator('#entry-form input[name="end"]').fill("10:5");
-    await page.locator('#entry-form button[type="submit"]').click();
+    const submit = page.locator('#entry-form button[type="submit"]');
+    const dialog = page.locator("#message-dialog");
+    // 临时文件不可写时，保留输入，重试时只写入一条。
+    await electronApp.evaluate(() => {
+      const files = process.getBuiltinModule("fs/promises");
+      const original = files.writeFile;
+      files.writeFile = async () => {
+        files.writeFile = original;
+        throw new Error("模拟写入失败");
+      };
+    });
+    await submit.click();
+    await dialog.waitFor({ state: "visible" });
+    assert((await dialog.textContent()).includes("保存失败"));
+    assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 1);
+    await dialog.locator('[value="ok"]').click();
+    await page.waitForFunction(() => !document.querySelector('#entry-form button[type="submit"]').disabled);
+    assert.strictEqual(await page.locator('#entry-form textarea[name="content"]').inputValue(), "验证宽松时间输入与时间同步。");
+    await electronApp.evaluate(() => {
+      const files = process.getBuiltinModule("fs/promises");
+      const original = files.writeFile;
+      files.writeFile = async (...args) => {
+        files.writeFile = original;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        return original(...args);
+      };
+    });
+    await page.evaluate(() => {
+      const form = document.querySelector("#entry-form");
+      form.requestSubmit();
+      form.requestSubmit();
+    });
+    await page.locator("#storage-notice").waitFor({ state: "visible", timeout: 4000 });
+    assert((await page.textContent("#storage-notice")).includes("正在写入记录"));
+    await page.locator('[data-view="stats"]').click();
+    await page.waitForSelector("#stats-view.active");
+    await page.locator('[data-view="record"]').click();
     // 新增后应停留在记录页，不自动跳转到时间线
     await page.waitForFunction(
       () => document.querySelector("#record-mini-timeline").textContent.includes("需求评审"),
@@ -200,6 +236,96 @@ async function main() {
     assert(addedRecord, "应写入新增记录");
     assert.strictEqual(addedRecord.start, "09:05");
     assert.strictEqual(addedRecord.end, "10:05");
+    await switchView(page, "timeline");
+    const deleteButtons = page.locator('[data-action="delete-record"]');
+    await deleteButtons.first().click();
+    await dialog.waitFor({ state: "visible" });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.strictEqual(await deleteButtons.count(), 2);
+    await deleteButtons.first().click();
+    await dialog.locator('[value="ok"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-action="delete-record"]').length === 1);
+    assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 1);
+    const validData = fs.readFileSync(testDataFile, "utf8");
+    fs.writeFileSync(testDataFile, "{");
+    await page.reload();
+    await page.waitForSelector("#retry-load");
+    assert(await page.locator(".app-shell").evaluate((shell) => shell.inert));
+    assert.strictEqual(fs.readFileSync(testDataFile, "utf8"), "{");
+    const malformed = JSON.parse(validData);
+    delete malformed.records[0].start;
+    fs.writeFileSync(testDataFile, JSON.stringify(malformed));
+    await page.click("#retry-load");
+    await page.waitForSelector("#retry-load", { timeout: 3000 });
+    assert.strictEqual(fs.readFileSync(testDataFile, "utf8"), JSON.stringify(malformed));
+    fs.writeFileSync(testDataFile, validData);
+    await page.locator("#retry-load").click();
+    await page.waitForSelector(".app-shell:not([inert])");
+    await switchView(page, "timeline");
+    assert.strictEqual(await deleteButtons.count(), 1);
+    // 从新建类型、关联工作到连续录入，最后检查各页延迟刷新的数据。
+    await switchView(page, "work-items");
+    await page.fill('#work-type-form [name="typeName"]', "连续录入");
+    await page.click('#work-type-form [type="submit"]');
+    await page.waitForFunction(() => document.querySelector("#work-map").textContent.includes("连续录入"));
+    await page.selectOption("#work-item-type-select", "连续录入");
+    await page.fill('#work-item-form [name="name"]', "录入测试");
+    await page.click('#work-item-form [type="submit"]');
+    await page.waitForFunction(() => document.querySelector("#work-map").textContent.includes("录入测试"));
+    await switchView(page, "record");
+    await page.click("#cancel-entry-edit");
+    assert.strictEqual(await page.inputValue('#entry-form [name="start"]'), "09:30");
+    await page.fill('#entry-form [name="date"]', "");
+    await submit.click();
+    await dialog.waitFor({ state: "visible" });
+    assert((await dialog.textContent()).includes("日期"));
+    await page.keyboard.press("Escape");
+    await page.fill('#entry-form [name="date"]', today);
+    // 第一次点击保存时模拟目标文件短暂被占用，重试期间原文件应保持不变。
+    await electronApp.evaluate(() => {
+      const files = process.getBuiltinModule("fs/promises");
+      const original = files.rename;
+      let busy = 4;
+      files.rename = async (...args) => {
+        if (busy-- > 0) throw Object.assign(new Error("文件被占用"), { code: "EBUSY" });
+        files.rename = original;
+        return original(...args);
+      };
+    });
+    for (let i = 1; i <= 10; i++) {
+      await page.selectOption('#entry-form [name="type"]', "连续录入");
+      await page.fill('#entry-form [name="content"]', "第" + i + "条");
+      await page.fill('#entry-form [name="start"]', "09:00");
+      await page.fill('#entry-form [name="end"]', "09:05");
+      await submit.click();
+      if (i === 1) {
+        await page.waitForFunction(() => document.querySelector("#storage-notice").textContent.includes("正在替换数据文件"), null, { timeout: 4000 });
+        assert(await submit.isDisabled());
+        assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 1);
+      }
+      await page.waitForFunction(() => !document.querySelector('#entry-form [name="content"]').value);
+    }
+    await switchView(page, "timeline");
+    assert.strictEqual(await deleteButtons.count(), 11);
+    await switchView(page, "stats");
+    assert((await page.textContent("#stats-work-table")).includes("第10条"));
+    await switchView(page, "work-items");
+    assert((await page.textContent("#work-map")).includes("10 条记录"));
+    assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 11);
+    // 在首次读取和创建空文件之间模拟云盘恢复已有数据。
+    await electronApp.evaluate(() => {
+      const files = process.getBuiltinModule("fs/promises");
+      const original = files.readFile;
+      files.readFile = async (file, ...args) => {
+        if (!String(file).endsWith("test-data.json")) return original(file, ...args);
+        files.readFile = original;
+        throw Object.assign(new Error("暂时找不到文件"), { code: "ENOENT" });
+      };
+    });
+    const restored = await page.evaluate(() => window.dailyWorkStorage.loadState());
+    assert.strictEqual(restored.records.length, 11);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")), restored);
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();
