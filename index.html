@@ -9,7 +9,11 @@
     <script src="./app.js" defer></script>
   </head>
   <body>
-    <div class="app-shell">
+    <div id="storage-notice" role="status">
+      <span>正在读取工作记录…</span>
+      <button type="button" class="secondary-button" id="retry-load" hidden>重新读取</button>
+    </div>
+    <div class="app-shell" inert>
       <aside class="sidebar">
         <div class="brand">
           <div class="brand-mark">日</div>
@@ -331,5 +335,12 @@
         </div>
       </section>
     </div>
+    <dialog id="message-dialog" aria-labelledby="message-text">
+      <p id="message-text"></p>
+      <form method="dialog" class="modal-actions">
+        <button class="secondary-button" value="cancel" autofocus>取消</button>
+        <button class="primary-button" value="ok">确定</button>
+      </form>
+    </dialog>
   </body>
 </html>
