@@ -695,7 +695,8 @@ function renderTimeline() {
 
   let ticks = "";
   let labels = "";
-  for (let hour = origin; hour <= limit; hour += 60) {
+  // 上限一天，防止异常时间值让循环失控。
+  for (let hour = origin; hour <= limit && hour <= origin + 1440; hour += 60) {
     ticks += `<div class="calendar-tick" style="top:${position(hour)}px"></div>`;
     labels += `<span style="top:${position(hour)}px">${clock(hour)}</span>`;
   }
@@ -1034,7 +1035,7 @@ async function saveRecord({ recordId: id, date, taskId, content, note, start, en
     : !quick && !content.trim() ? "请填写工作内容。"
     : quick && !start ? "请填写有效的开始时间。"
     : !start || !end ? "请填写有效的时间，例如 9:00、09:00 或 9:5。"
-    : quick && start >= end ? "开始时间需早于当前时间。"
+    : start >= end ? (quick ? "开始时间需早于当前时间。" : "结束时间需晚于开始时间。")
     : "";
   if (error) {
     await showMessage(error);
@@ -1199,13 +1200,15 @@ function availableTodo(node) {
 
 function renderPlan() {
   const sort = localStorage.getItem(PLAN_SORT_KEY) ?? "priority";
-  const planned = (state.plans[todayString()] ?? []).map(getNode).filter((node) => node?.kind === "task" && !node.fixed);
+  const planned = (state.plans[todayString()] ?? []).map(getNode)
+    .filter((node) => node?.kind === "task" && !node.fixed && !nodePath(node.id).some((entry) => entry.archived));
   const plannedIds = new Set(planned.map((node) => node.id));
   // 迁移生成的「未分类」只用于承接旧时间片，不作为 TODO 出现在池中。
   const pool = state.nodes.filter((node) => availableTodo(node) && !plannedIds.has(node.id) && node.name !== "未分类");
   const byDeadline = (a, b) => (a.deadline || "9999-12-31").localeCompare(b.deadline || "9999-12-31");
   const rank = { high: 0, medium: 1, low: 2 };
-  const byPriority = (a, b) => (rank[a.priority] ?? 3) - (rank[b.priority] ?? 3);
+  // 未设优先级按低优先级处理。
+  const byPriority = (a, b) => (rank[a.priority] ?? 2) - (rank[b.priority] ?? 2);
   const priorityOrder = (a, b) => byPriority(a, b) || byDeadline(a, b) || a.order - b.order;
 
   for (const button of document.querySelectorAll("[data-plan-sort]")) {
@@ -1861,6 +1864,7 @@ function bindMini() {
   });
   ball.addEventListener("pointerdown", (event) => {
     clearTimeout(hoverTimer);
+    clearTimeout(clickTimer);
     if (event.button !== 0) {
       // 按下右键（或中键）后，直到鼠标离开小球前都不再自动展开，方便用右键菜单。
       suppressHover = true;
