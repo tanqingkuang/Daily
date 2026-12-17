@@ -314,7 +314,10 @@ function renderWorkItemSelect(preferredId) {
   const select = document.querySelector("#work-item-select");
   const form = document.querySelector("#entry-form");
   const selectedType = form.elements.type.value;
-  const workItems = getWorkItemsForType(selectedType);
+  const record = state.records.find((item) => item.id === form.elements.recordId.value);
+  const archivedItem = record?.type === selectedType ? getWorkItem(record.workItemId) : undefined;
+  const workItems = getWorkItemsForType(selectedType).filter((item) => item.archived !== true);
+  if (archivedItem?.archived === true) workItems.push(archivedItem);
   const currentValue = preferredId ?? select.value;
 
   if (!selectedType) {
@@ -327,7 +330,7 @@ function renderWorkItemSelect(preferredId) {
     return;
   }
 
-  select.innerHTML = workItems.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join("");
+  select.innerHTML = workItems.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}${item.archived === true ? "（已归档）" : ""}</option>`).join("");
   select.value = workItems.some((item) => item.id === currentValue) ? currentValue : workItems[0].id;
 }
 
@@ -351,7 +354,8 @@ function renderWorkTypes() {
 
 function renderWorkItems() {
   const map = document.querySelector("#work-map");
-  document.querySelector("#work-item-count").textContent = `${state.workItems.length} 项`;
+  const archivedCount = state.workItems.filter((item) => item.archived === true).length;
+  document.querySelector("#work-item-count").textContent = `${state.workItems.length - archivedCount} 项进行中 · ${archivedCount} 项已归档`;
   if (state.workTypes.length === 0) {
     map.innerHTML = `<div class="empty-state">还没有工作类型。先在上方新建一个类型。</div>`;
     return;
@@ -366,10 +370,12 @@ function renderWorkItems() {
   map.innerHTML = state.workTypes
     .map((type) => {
       const typeItems = getWorkItemsForType(type);
+      const archivedItems = typeItems.filter((item) => item.archived === true);
       const typeCount = typeCounts.get(type) ?? 0;
       const itemsHtml =
         typeItems.length > 0
           ? typeItems
+              .filter((item) => item.archived !== true)
               .map((item) => {
                 const count = itemCounts.get(item.id) ?? 0;
                 return `
@@ -381,6 +387,7 @@ function renderWorkItems() {
                       </div>
                       <div class="item-actions inline-actions">
                         <button class="text-button" type="button" data-action="edit-work-item" data-id="${escapeHtml(item.id)}">编辑</button>
+                        <button class="text-button" type="button" data-action="toggle-work-item-archive" data-id="${escapeHtml(item.id)}">归档</button>
                         <button class="text-button danger" type="button" data-action="delete-work-item" data-id="${escapeHtml(item.id)}">删除</button>
                       </div>
                     </div>
@@ -406,6 +413,21 @@ function renderWorkItems() {
           </div>
           <div class="work-map-items">
             ${itemsHtml}
+            ${archivedItems.length ? `
+              <details class="work-map-archived">
+                <summary>已归档（${archivedItems.length}）</summary>
+                ${archivedItems.map((item) => `
+                  <div class="work-map-title-row">
+                    <div>${escapeHtml(item.name)}</div>
+                    <div class="item-actions inline-actions">
+                      <button class="text-button" type="button" data-action="toggle-work-item-archive" data-id="${escapeHtml(item.id)}">激活</button>
+                      <button class="text-button" type="button" data-action="edit-work-item" data-id="${escapeHtml(item.id)}">编辑</button>
+                      <button class="text-button danger" type="button" data-action="delete-work-item" data-id="${escapeHtml(item.id)}">删除</button>
+                    </div>
+                  </div>
+                `).join("")}
+              </details>
+            ` : ""}
           </div>
         </article>
       `;
@@ -748,8 +770,8 @@ function fillForm(entry) {
 function editRecord(id) {
   const record = state.records.find((item) => item.id === id);
   if (!record) return;
-  fillForm(record);
   document.querySelector("#entry-form").elements.recordId.value = id;
+  fillForm(record);
   document.querySelector("#entry-title").textContent = "编辑工作记录";
   document.querySelector("#entry-submit-label").textContent = "保存修改";
   switchView("record");
@@ -881,7 +903,11 @@ function bindEvents() {
       return;
     }
     const selectedWorkItem = getWorkItem(formData.get("workItemId"));
-    if (!selectedWorkItem || selectedWorkItem.defaultType !== formData.get("type")) {
+    const originalRecord = state.records.find((record) => record.id === id);
+    const validWorkItem = selectedWorkItem?.archived === true
+      ? originalRecord?.workItemId === selectedWorkItem.id && originalRecord.type === formData.get("type")
+      : selectedWorkItem?.defaultType === formData.get("type");
+    if (!validWorkItem) {
       await showMessage("请选择当前工作类型下的关联工作。");
       return;
     }
@@ -936,6 +962,7 @@ function bindEvents() {
       return;
     }
     const item = {
+      ...getWorkItem(id),
       id: id || nextId("work", state.workItems),
       name,
       defaultType: formData.get("defaultType"),
@@ -947,9 +974,10 @@ function bindEvents() {
       : [...state.workItems, item];
     if (!(await saveChanges({ workItems }))) return;
     refreshUi();
-    document.querySelector('#entry-form select[name="type"]').value = item.defaultType;
-    renderWorkItemSelect(item.id);
-    document.querySelector("#work-item-select").value = item.id;
+    if (item.archived !== true && !document.querySelector("#entry-form").elements.recordId.value) {
+      document.querySelector('#entry-form select[name="type"]').value = item.defaultType;
+      renderWorkItemSelect(item.id);
+    }
     resetWorkItemForm();
   });
 
@@ -996,7 +1024,7 @@ function bindEvents() {
 
   document.querySelector("#work-item-select").addEventListener("change", (event) => {
     const item = getWorkItem(event.target.value);
-    if (item) {
+    if (item && item.archived !== true) {
       document.querySelector("#entry-form").elements.type.value = item.defaultType;
     }
   });
@@ -1040,6 +1068,10 @@ function bindEvents() {
     if (action === "delete-record") await deleteRecord(id);
     if (action === "edit-work-item") editWorkItem(id);
     if (action === "delete-work-item") await deleteWorkItem(id);
+    if (action === "toggle-work-item-archive") {
+      const workItems = state.workItems.map((item) => item.id === id ? { ...item, archived: item.archived !== true } : item);
+      if (await saveChanges({ workItems })) refreshUi();
+    }
     if (action === "edit-work-type") editWorkType(id);
     if (action === "delete-work-type") await deleteWorkType(id);
   });

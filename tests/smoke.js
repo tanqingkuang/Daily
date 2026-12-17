@@ -1,10 +1,11 @@
 const { _electron: electron } = require("playwright");
 const assert = require("assert");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const root = path.resolve(__dirname, "..");
-const portableDataDir = path.join(root, ".tmp-portable-data");
+const portableDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "daily-smoke-"));
 const testDataFile = path.join(portableDataDir, "test-data.json");
 
 async function switchView(page, viewName) {
@@ -12,11 +13,8 @@ async function switchView(page, viewName) {
 }
 
 async function main() {
-  fs.rmSync(portableDataDir, { recursive: true, force: true });
-  fs.mkdirSync(portableDataDir, { recursive: true });
-
   const electronApp = await electron.launch({
-    args: ["."],
+    args: ["--disable-gpu", "--disable-software-rasterizer", `--user-data-dir=${path.join(portableDataDir, "profile")}`, "."],
     cwd: root,
     env: {
       ...process.env,
@@ -52,6 +50,7 @@ async function main() {
             name: "每日工作记录工具 <script>bad()</script>",
             defaultType: "开发实现",
             description: "用于验证真实空数据流程。",
+            archived: true,
           },
           {
             id: "work-smoke-002",
@@ -105,8 +104,7 @@ async function main() {
 
     await switchView(page, "record");
     await page.locator('#entry-form select[name="type"]').selectOption("开发实现");
-    assert((await page.locator("#work-item-select").textContent()).includes("每日工作记录工具"));
-    assert(!(await page.locator("#work-item-select").textContent()).includes("需求评审"));
+    assert.strictEqual(await page.locator("#work-item-select").textContent(), "该类型下暂无关联工作");
     await page.locator('#entry-form select[name="type"]').selectOption("需求沟通");
     assert((await page.locator("#work-item-select").textContent()).includes("需求评审"));
     assert(!(await page.locator("#work-item-select").textContent()).includes("每日工作记录工具"));
@@ -118,6 +116,8 @@ async function main() {
     assert(workMapText.includes("每日工作记录工具"));
     assert(workMapText.includes("需求沟通"));
     assert(workMapText.includes("需求评审"));
+    assert.strictEqual(await page.locator("#work-item-count").textContent(), "1 项进行中 · 1 项已归档");
+    assert.strictEqual(await page.locator(".work-map-archived[open]").count(), 0);
 
     await switchView(page, "timeline");
     await page.waitForSelector("#timeline-list");
@@ -125,8 +125,15 @@ async function main() {
     assert((await page.locator("#timeline-list").textContent()).includes("<b>Playwright 自验证流程开发。</b>"));
     assert.strictEqual(await page.locator("#timeline-list img").count(), 0);
     assert.strictEqual(await page.locator("#timeline-list script").count(), 0);
+    await page.locator('[data-action="edit-record"][data-id="record-smoke-001"]').click();
+    assert.strictEqual(await page.locator("#work-item-select").inputValue(), "work-smoke-001");
+    assert((await page.locator("#work-item-select").textContent()).includes("（已归档）"));
+    await page.locator('#entry-form button[type="submit"]').click();
+    await page.waitForSelector("#timeline-view.active");
+    assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records[0].workItemId, "work-smoke-001");
 
     await switchView(page, "stats");
+    assert(await page.locator('#stats-work-table input[value="work-smoke-001"]').isChecked());
     assert((await page.locator("#stats-work-table").textContent()).includes("Playwright 自验证流程开发。"));
     assert((await page.locator("#stats-work-table").textContent()).includes("<b>Playwright 自验证流程开发。</b>"));
     assert.strictEqual(await page.locator("#stats-work-table b").count(), 0);
@@ -136,6 +143,7 @@ async function main() {
     await page.waitForSelector("#export-markdown");
     const markdown = await page.locator("#export-markdown").inputValue();
     assert(markdown.includes("# 工作统计汇报"));
+    assert(markdown.includes("每日工作记录工具"));
     assert(markdown.includes("Playwright 自验证流程开发。"));
 
     // 新增记录端到端：宽松时间写法应被归一化，结束时间应同步到下次开始时间
@@ -229,6 +237,20 @@ async function main() {
     assert(filteredMarkdown.includes("需求评审"));
     assert(filteredMarkdown.includes("验证宽松时间输入与时间同步。"));
     await page.locator("#close-export-modal").click();
+
+    await switchView(page, "work-items");
+    await page.locator(".work-map-archived summary").click();
+    const archiveButton = page.locator('[data-action="toggle-work-item-archive"][data-id="work-smoke-001"]');
+    await archiveButton.click();
+    await archiveButton.filter({ hasText: "归档" }).waitFor();
+    assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).workItems[0].archived, false);
+    await switchView(page, "record");
+    await page.selectOption('#entry-form [name="type"]', "开发实现");
+    assert.strictEqual(await page.locator("#work-item-select").inputValue(), "work-smoke-001");
+    await switchView(page, "work-items");
+    await archiveButton.click();
+    await page.locator(".work-map-archived summary").waitFor();
+    assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).workItems[0].archived, true);
 
     const saved = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
     assert.strictEqual(saved.records.length, 2);
@@ -329,7 +351,7 @@ async function main() {
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();
-    fs.rmSync(portableDataDir, { recursive: true, force: true });
+    await fs.promises.rm(portableDataDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 

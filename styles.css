@@ -550,6 +550,25 @@ button {
   line-height: 1.5;
 }
 
+.work-map-archived {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.work-map-archived summary {
+  cursor: pointer;
+}
+
+.work-map-archived .work-map-title-row {
+  align-items: center;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.work-map-archived .text-button {
+  font-size: inherit;
+}
+
 .compact-empty {
   box-shadow: none;
 }
