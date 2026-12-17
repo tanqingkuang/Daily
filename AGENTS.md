@@ -19,7 +19,9 @@
 
 ## 提交规则
 
-每次 commit 前必须完成测试。
+涉及代码、样式、Electron 配置、打包配置或其他影响运行行为的改动，commit 前必须完成测试。
+
+纯 Markdown 文档改动（例如 `README.md`、`todo.md`、`log.md`、`AGENTS.md`）不需要执行测试。
 
 测试入口：
 
@@ -37,17 +39,22 @@ node tests/smoke.js
 
 ## 开发构建规则
 
-每次修改后，都必须重新编译开发目录中的 macOS 应用。
+涉及代码、样式、Electron 配置、打包配置或其他影响运行行为的改动，修改后必须在当前开发机上重新编译应用；纯 Markdown 文档改动不需要重新编译。
 
-编译入口：
+编译入口（按当前开发机系统选择）：
 
 ```bash
+# macOS
 npm run build:mac
+
+# Windows（单文件便携版 exe）
+npm run build:win
 ```
 
 开发构建产物路径：
 
-`/Users/zhangmeng/Documents/github/daily/dist/mac-arm64/每日工作记录.app`
+- macOS：`/Users/zhangmeng/Documents/github/daily/dist/mac-arm64/每日工作记录.app`
+- Windows：`E:\gitHub\Daily\Daily-cc\dist\每日工作记录.exe`
 
 除非用户明确同意同步正式使用目录，否则只更新开发目录的构建产物，不得替换 `/Users/zhangmeng/Documents/Baidu/每日工作记录/每日工作记录.app`。
 
