@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, screen } = require("electron");
+const { mkdirSync, readFileSync, writeFileSync } = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
 const { randomUUID } = require("crypto");
@@ -114,21 +115,236 @@ async function readState() {
 }
 
 function createWindow() {
-  const window = new BrowserWindow({
+  fullWindow = new BrowserWindow({
     width: 1280,
     height: 860,
     minWidth: 980,
     minHeight: 680,
+    ...windowState.full,
+    // 完整模式启动时立刻显示窗口（与旧版一致），不等页面加载完。
+    show: windowState.mode !== "ball",
     title: "每日工作记录",
-    webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
+    webPreferences,
   });
-
-  window.loadFile(path.join(__dirname, "index.html"));
+  windowState.full = fullWindow.getNormalBounds();
+  fullWindow.on("close", () => {
+    windowState.full = fullWindow.getNormalBounds();
+    saveWindowState();
+  });
+  fullWindow.on("closed", () => app.quit());
+  // 点最小化即收成小球。
+  fullWindow.on("minimize", () => {
+    if (windowState.mode !== "full") return;
+    windowState.full = fullWindow.getNormalBounds();
+    showBall();
+  });
+  if (windowState.mode === "ball") {
+    // 小球模式启动：先只加载小球，等它显示后再在后台加载隐藏的主窗口，避免两个页面同时抢资源。
+    showBall();
+    miniWindow.once("ready-to-show", loadFull);
+  } else {
+    loadFull();
+  }
 }
+
+let fullLoadRequested = false;
+let fullLoaded = false;
+function loadFull() {
+  if (fullLoadRequested) return;
+  fullLoadRequested = true;
+  fullWindow.webContents.once("did-finish-load", () => { fullLoaded = true; });
+  fullWindow.loadFile(indexFile);
+}
+
+const indexFile = path.join(__dirname, "index.html");
+const webPreferences = {
+  preload: path.join(__dirname, "preload.js"),
+  contextIsolation: true,
+  nodeIntegration: false,
+};
+const ballSize = 64;
+let fullWindow;
+let miniWindow;
+let expanded = false;
+let dragOffset;
+let windowState;
+
+function windowStateFile() {
+  return process.env.WINDOW_STATE_FILE || path.join(app.getPath("userData"), "window-state.json");
+}
+
+function saveWindowState() {
+  try {
+    const file = windowStateFile();
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(windowState));
+  } catch (error) {
+    console.warn("无法保存窗口配置", error.message);
+  }
+}
+
+function isOnScreen({ x, y, width, height }) {
+  return [x, y, width, height].every(Number.isSafeInteger) && screen.getAllDisplays().some(({ workArea: a }) =>
+    x >= a.x && y >= a.y && x + width <= a.x + a.width && y + height <= a.y + a.height);
+}
+
+function readWindowState() {
+  let saved;
+  try {
+    saved = JSON.parse(readFileSync(windowStateFile(), "utf8"));
+  } catch {
+    // 初次启动或配置损坏时使用默认位置。
+  }
+  const a = screen.getPrimaryDisplay().workArea;
+  const ball = saved?.ball;
+  return {
+    mode: saved?.mode === "ball" ? "ball" : "full",
+    full: saved?.full?.width >= 980 && saved.full.height >= 680 && isOnScreen(saved.full)
+      ? saved.full : undefined,
+    ball: ball && isOnScreen({ x: ball.x, y: ball.y, width: ballSize, height: ballSize })
+      ? { x: ball.x, y: ball.y }
+      : { x: a.x + a.width - ballSize - 16, y: a.y + Math.round((a.height - ballSize) * 0.6) },
+  };
+}
+
+function miniBounds(open) {
+  const ball = { ...windowState.ball, width: ballSize, height: ballSize };
+  if (!open) return ball;
+  const a = screen.getDisplayMatching(ball).workArea;
+  const width = Math.min(360, a.width);
+  const height = Math.min(400, a.height);
+  return {
+    x: Math.max(a.x, Math.min(ball.x, a.x + a.width - width)),
+    y: Math.max(a.y, Math.min(ball.y, a.y + a.height - height)),
+    width,
+    height,
+  };
+}
+
+function resizeMini(open) {
+  expanded = open;
+  // 透明窗口在部分平台上需要先允许调整大小。
+  miniWindow.setResizable(true);
+  miniWindow.setBounds(miniBounds(open));
+  miniWindow.setResizable(false);
+  watchCursor();
+}
+
+let cursorWatch;
+function watchCursor() {
+  clearInterval(cursorWatch);
+  if (!expanded) return;
+  let outsideSince;
+  cursorWatch = setInterval(() => {
+    if (!expanded || !miniWindow || windowState.mode !== "ball") return clearInterval(cursorWatch);
+    const p = screen.getCursorScreenPoint();
+    const b = miniWindow.getBounds();
+    if (p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height) {
+      outsideSince = undefined;
+      return;
+    }
+    outsideSince ??= Date.now();
+    if (Date.now() - outsideSince >= 1000) {
+      outsideSince = Date.now();
+      miniWindow.webContents.send("window:cursor-left");
+    }
+  }, 200);
+}
+
+function showBall() {
+  fullWindow.hide();
+  windowState.mode = "ball";
+  saveWindowState();
+  if (miniWindow) {
+    resizeMini(false);
+    miniWindow.webContents.send("window:refresh");
+    miniWindow.showInactive();
+    return;
+  }
+  miniWindow = new BrowserWindow({
+    ...miniBounds(false),
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    skipTaskbar: true,
+    resizable: false,
+    show: false,
+    webPreferences,
+  });
+  miniWindow.setAlwaysOnTop(true, "floating");
+  miniWindow.once("ready-to-show", () => miniWindow.showInactive());
+  miniWindow.on("closed", () => {
+    miniWindow = undefined;
+    // 小球被系统关闭（如 Alt+F4）时主窗口仍隐藏，直接退出，避免进程残留在后台。
+    if (windowState.mode === "ball") app.quit();
+  });
+  miniWindow.loadFile(indexFile, { query: { mode: "mini" } });
+}
+
+function showFull(recordId) {
+  miniWindow?.hide();
+  dragOffset = undefined;
+  windowState.mode = "full";
+  saveWindowState();
+  const contents = fullWindow.webContents;
+  if (fullLoaded) contents.send("window:refresh", recordId);
+  else {
+    loadFull();
+    contents.once("did-finish-load", () => contents.send("window:refresh", recordId));
+  }
+  if (fullWindow.isMinimized()) fullWindow.restore();
+  fullWindow.show();
+}
+
+ipcMain.handle("window:mode", (event, mode, recordId) => {
+  if (mode === "ball" && event.sender === fullWindow?.webContents && windowState.mode === "full") {
+    windowState.full = fullWindow.getNormalBounds();
+    showBall();
+  } else if (mode === "full" && event.sender === miniWindow?.webContents && windowState.mode === "ball") {
+    showFull(typeof recordId === "string" ? recordId : undefined);
+  }
+});
+
+ipcMain.handle("window:expand", (event, open) => {
+  if (event.sender !== miniWindow?.webContents || windowState.mode !== "ball" || dragOffset) return false;
+  resizeMini(open === true);
+  return true;
+});
+
+ipcMain.handle("window:move", (event, phase) => {
+  if (event.sender !== miniWindow?.webContents || expanded || windowState.mode !== "ball") return;
+  const cursor = screen.getCursorScreenPoint();
+  if (phase === "start") {
+    dragOffset = { x: cursor.x - windowState.ball.x, y: cursor.y - windowState.ball.y };
+  } else if (dragOffset && (phase === "move" || phase === "end")) {
+    const a = screen.getDisplayNearestPoint(cursor).workArea;
+    const right = a.x + a.width - ballSize;
+    const bottom = a.y + a.height - ballSize;
+    let x = Math.max(a.x, Math.min(cursor.x - dragOffset.x, right));
+    let y = Math.max(a.y, Math.min(cursor.y - dragOffset.y, bottom));
+    if (phase === "end") {
+      if (x - a.x < 24) x = a.x;
+      else if (right - x < 24) x = right;
+      if (y - a.y < 24) y = a.y;
+      else if (bottom - y < 24) y = bottom;
+      dragOffset = undefined;
+    }
+    windowState.ball = { x, y };
+    miniWindow.setPosition(x, y);
+    if (phase === "end") saveWindowState();
+  } else if (phase === "cancel") {
+    dragOffset = undefined;
+  }
+});
+
+ipcMain.handle("window:menu", (event) => {
+  if (event.sender !== miniWindow?.webContents || expanded || windowState.mode !== "ball") return;
+  const menu = Menu.buildFromTemplate([
+    { label: "回到完整模式", click: () => showFull() },
+    { label: "退出", click: () => app.quit() },
+  ]);
+  return new Promise((resolve) => menu.popup({ window: miniWindow, callback: resolve }));
+});
 
 // 初始化也可能写入空状态。读写共用队列，避免并发操作同一临时文件。
 let storageQueue = Promise.resolve();
@@ -148,11 +364,8 @@ ipcMain.handle("state:save", (event, nextState) => enqueueStorage(async () => {
 ipcMain.handle("state:data-file", () => getDataFile());
 
 app.whenReady().then(() => {
+  windowState = readWindowState();
   createWindow();
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
 });
 
 app.on("window-all-closed", () => {

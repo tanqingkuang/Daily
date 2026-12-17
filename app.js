@@ -120,6 +120,9 @@ function showMessage(message, needsConfirmation = false) {
   });
 }
 
+const dailyWindow = window.dailyWorkWindow;
+const isMini = Boolean(dailyWindow && new URLSearchParams(location.search).get("mode") === "mini");
+let loading = true;
 let saving = false;
 let replacingFile = false;
 window.dailyWorkStorage?.onReplacing(() => {
@@ -127,7 +130,7 @@ window.dailyWorkStorage?.onReplacing(() => {
 });
 
 async function saveChanges(changes) {
-  if (saving) return false;
+  if (saving || loading) return false;
   saving = true;
   replacingFile = false;
   const buttons = document.querySelectorAll(".entry-panel :is(input, textarea, select, button), #timeline-date, [data-action]");
@@ -877,16 +880,15 @@ async function copyText(text, statusElement) {
   }
 }
 
-function bindEvents() {
-  document.querySelectorAll(".nav-item").forEach((button) => {
-    button.addEventListener("click", () => switchView(button.dataset.view));
+function bindEntryForm() {
+  document.querySelector('#entry-form select[name="type"]').addEventListener("change", () => {
+    renderWorkItemSelect();
   });
-
   document.querySelector("#cancel-entry-edit").addEventListener("click", () => resetEntryForm());
 
   document.querySelector("#entry-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || loading) return;
     const form = event.currentTarget;
     const formData = new FormData(form);
     const id = formData.get("recordId");
@@ -921,6 +923,10 @@ function bindEvents() {
       await showMessage("请填写有效的时间，例如 9:00、09:00 或 9:5。");
       return;
     }
+    if (isMini && (formData.get("date") !== todayString() || startTime >= endTime)) {
+      await showMessage("请填写今天的有效时段，结束时间需晚于开始时间。");
+      return;
+    }
     const nextRecord = {
       id: id || nextId(formData.get("date").replaceAll("-", ""), state.records),
       date: formData.get("date"),
@@ -936,6 +942,12 @@ function bindEvents() {
       ? state.records.map((record) => (record.id === id ? nextRecord : record))
       : [...state.records, nextRecord];
     if (!(await saveChanges({ records }))) return;
+    if (isMini) {
+      miniBaseline = undefined;
+      form.querySelector("details").open = false;
+      refreshMini();
+      return;
+    }
     document.querySelector("#timeline-date").value = nextRecord.date;
     // 新增成功后，把结束时间同步为下一条的开始时间，下次只需改结束时间
     resetEntryForm(id ? undefined : nextRecord.end);
@@ -945,6 +957,15 @@ function bindEvents() {
       switchView("timeline");
     }
   });
+
+}
+
+function bindEvents() {
+  document.querySelectorAll(".nav-item").forEach((button) => {
+    button.addEventListener("click", () => switchView(button.dataset.view));
+  });
+
+  bindEntryForm();
 
   document.querySelector("#work-item-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1018,9 +1039,6 @@ function bindEvents() {
 
   document.querySelector("#cancel-work-type-edit").addEventListener("click", resetWorkTypeForm);
 
-  document.querySelector('#entry-form select[name="type"]').addEventListener("change", () => {
-    renderWorkItemSelect();
-  });
 
   document.querySelector("#work-item-select").addEventListener("change", (event) => {
     const item = getWorkItem(event.target.value);
@@ -1088,29 +1106,244 @@ function bindEvents() {
   });
 }
 
-async function init() {
+function latestRecord(records, date) {
+  return records.reduce((latest, record) =>
+    (!date || record.date === date) && (!latest ||
+      record.date + record.end >= latest.date + latest.end) ? record : latest, null);
+}
+
+function clockTime(now) {
+  return now.toTimeString().slice(0, 5);
+}
+
+function ballElapsed(records, now = new Date()) {
+  const last = latestRecord(records, formatDate(now));
+  const time = clockTime(now);
+  const minutes = last && last.end <= time ? minutesBetween(last.end, time) : -1;
+  return minutes >= 0 ? `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}` : "--";
+}
+
+let miniBaseline;
+function miniFormValues() {
+  return JSON.stringify([...new FormData(document.querySelector("#entry-form"))]);
+}
+
+function miniHasDraft() {
+  return miniBaseline !== undefined && miniBaseline !== miniFormValues();
+}
+
+function refreshMini() {
+  const now = new Date();
+  const date = formatDate(now);
+  const records = state.records.filter((record) => record.date === date);
+  const lastToday = latestRecord(records, date);
+  const last = latestRecord(state.records);
+  const form = document.querySelector("#entry-form");
+  const draft = miniHasDraft() ? JSON.parse(miniFormValues()) : null;
+  const recent = document.querySelector("#mini-recent");
+  recent.disabled = !last;
+  recent.dataset.recordId = last?.id ?? "";
+  recent.textContent = last
+    ? `${last.date === date ? "" : last.date + " "}${last.start}–${last.end} · ${last.type} · ${getWorkItem(last.workItemId)?.name ?? "—"}`
+    : "暂无记录";
+  document.querySelector("#mini-summary").textContent =
+    `${formatLongDate(date)} · 今日已记 ${formatDetailedDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0))}`;
+  document.querySelector("#mini-ball").textContent = ballElapsed(state.records, now);
+  renderTypeSelects();
+  document.querySelector("#timeline-date").value = date;
+  resetEntryForm(lastToday?.end);
+  if (state.workTypes.includes(last?.type)) form.elements.type.value = last.type;
+  renderWorkItemSelect(last?.workItemId);
+  form.elements.end.value = clockTime(now);
+  miniBaseline = miniFormValues();
+  if (draft) {
+    for (const [name, value] of draft) {
+      if (name !== "workItemId" && name !== "date") form.elements[name].value = value;
+    }
+    renderWorkItemSelect(new Map(draft).get("workItemId"));
+  }
+}
+
+function bindMini() {
+  const ball = document.querySelector("#mini-ball");
+  const panel = document.querySelector("#mini-panel");
+  const form = document.querySelector("#entry-form");
+  const recent = document.querySelector("#mini-recent");
+  const note = form.elements.note.closest("label");
+  const details = document.createElement("details");
+  details.className = "wide";
+  const summary = document.createElement("summary");
+  summary.textContent = "备注";
+  note.replaceWith(details);
+  note.querySelector("span").remove();
+  details.append(summary, note);
+  panel.append(form);
+  bindEntryForm();
+
+  let hoverTimer;
+  let pointer;
+  let suppressHover = false;
+  let menuOpen = false;
+  let transitioning = false;
+
+  async function setExpanded(open) {
+    if (transitioning) return;
+    transitioning = true;
+    try {
+      if (!(await dailyWindow.expand(open))) return;
+      if (open && !loading) refreshMini();
+      ball.hidden = open;
+      panel.hidden = !open;
+      document.body.classList.toggle("mini-expanded", open);
+    } finally {
+      transitioning = false;
+    }
+  }
+
+  function scheduleHover(delay = 800) {
+    clearTimeout(hoverTimer);
+    if (!suppressHover) hoverTimer = setTimeout(() => {
+      if (!pointer && !menuOpen && ball.matches(":hover")) setExpanded(true);
+    }, delay);
+  }
+
+  function returnFull(recordId) {
+    clearTimeout(hoverTimer);
+    if (!saving) dailyWindow.mode("full", recordId);
+  }
+
+  ball.addEventListener("pointerenter", () => scheduleHover());
+  ball.addEventListener("pointerleave", () => {
+    clearTimeout(hoverTimer);
+    suppressHover = false;
+  });
+  ball.addEventListener("pointerdown", (event) => {
+    clearTimeout(hoverTimer);
+    if (event.button !== 0) {
+      // 按下右键（或中键）后，直到鼠标离开小球前都不再自动展开，方便用右键菜单。
+      suppressHover = true;
+      return;
+    }
+    pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, moved: false };
+    ball.setPointerCapture(event.pointerId);
+    dailyWindow.move("start");
+  });
+  ball.addEventListener("pointermove", (event) => {
+    if (event.pointerId !== pointer?.id) return;
+    if (Math.hypot(event.screenX - pointer.x, event.screenY - pointer.y) >= 4) pointer.moved = true;
+    if (pointer.moved) dailyWindow.move("move");
+  });
+  function finishPointer(event) {
+    if (event.pointerId !== pointer?.id) return;
+    suppressHover = pointer.moved;
+    dailyWindow.move(pointer.moved ? "end" : "cancel");
+    pointer = undefined;
+    scheduleHover(500);
+  }
+  ball.addEventListener("pointerup", finishPointer);
+  ball.addEventListener("lostpointercapture", finishPointer);
+  ball.addEventListener("dblclick", () => {
+    if (!suppressHover) returnFull();
+  });
+  ball.addEventListener("contextmenu", async (event) => {
+    event.preventDefault();
+    clearTimeout(hoverTimer);
+    menuOpen = true;
+    try {
+      await dailyWindow.menu();
+    } finally {
+      menuOpen = false;
+    }
+  });
+  // 主进程按真实光标位置判断：光标离开小窗满 1 秒后每秒通知一次。
+  // 不依赖 DOM 的 pointerleave：窗口展开后若光标没在新区域里移动过，离开时收不到该事件。
+  dailyWindow.onCursorLeft(() => {
+    if (!panel.hidden && !form.querySelector("input:focus, select:focus, textarea:focus") &&
+        !document.querySelector("#message-dialog").open && !saving && !miniHasDraft()) setExpanded(false);
+  });
+  document.querySelector("#mini-full").addEventListener("click", () => returnFull());
+  recent.addEventListener("click", () => returnFull(recent.dataset.recordId));
+  panel.addEventListener("keydown", (event) => {
+    if (event.ctrlKey && event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  function updateBallClock() {
+    if (!panel.hidden && !saving && !loading && form.elements.date.value !== todayString()) refreshMini();
+    document.querySelector("#mini-ball").textContent = ballElapsed(state.records);
+    setTimeout(updateBallClock, 60000 - Date.now() % 60000);
+  }
+  updateBallClock();
+  return setExpanded;
+}
+
+
+
+let expandMini;
+let pendingRecordId;
+async function refreshFromStorage() {
+  const shell = document.querySelector(".app-shell");
+  loading = true;
+  shell.inert = true;
+  if (isMini) document.querySelector("#entry-form").inert = true;
   storageNotice("正在读取工作记录…");
   try {
     state = await loadStateFromStorage();
-    const today = todayString();
-    document.querySelector("#timeline-date").value = today;
-    document.querySelector("#stats-start-date").value = today;
-    document.querySelector("#stats-end-date").value = today;
-    renderTypeSelects();
-    resetEntryForm();
-    resetWorkItemForm();
-    resetWorkTypeForm();
-    refreshUi();
-    window.lucide?.createIcons();
+    if (isMini) {
+      refreshMini();
+      document.querySelector("#entry-form").inert = false;
+    } else {
+      if (pendingRecordId) {
+        document.querySelector("#timeline-date").value =
+          state.records.find((record) => record.id === pendingRecordId)?.date ?? todayString();
+      }
+      refreshUi();
+      if (pendingRecordId) {
+        editRecord(pendingRecordId);
+        pendingRecordId = undefined;
+      }
+      shell.inert = false;
+    }
+    loading = false;
+    storageNotice();
+    return true;
   } catch {
     setPersistenceStatus("读取失败");
     storageNotice("无法读取工作记录，请检查 JSON 文件和同步状态后重试。", true);
-    return;
+    return false;
   }
-  bindEvents();
-  document.querySelector(".app-shell").inert = false;
-  storageNotice();
 }
 
-document.querySelector("#retry-load").addEventListener("click", init);
+function init() {
+  const today = todayString();
+  document.querySelector("#timeline-date").value = today;
+  document.querySelector("#stats-start-date").value = today;
+  document.querySelector("#stats-end-date").value = today;
+  if (isMini) {
+    document.body.classList.add("mini-mode");
+    document.querySelector("#mini-ball").hidden = false;
+    expandMini = bindMini();
+  } else {
+    bindEvents();
+    resetEntryForm();
+    resetWorkItemForm();
+    resetWorkTypeForm();
+    window.lucide?.createIcons();
+  }
+  let refresh = refreshFromStorage();
+  document.querySelector("#retry-load").addEventListener("click", () => {
+    refresh = refresh.then(refreshFromStorage);
+  });
+  dailyWindow?.onRefresh((recordId) => {
+    pendingRecordId = recordId;
+    if (isMini) {
+      document.querySelector("#mini-panel").hidden = true;
+      document.querySelector("#mini-ball").hidden = false;
+      document.body.classList.remove("mini-expanded");
+    }
+    refresh = refresh.then(refreshFromStorage);
+  });
+}
+
 window.addEventListener("DOMContentLoaded", init);

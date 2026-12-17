@@ -8,3 +8,12 @@ contextBridge.exposeInMainWorld("dailyWorkStorage", {
   },
   getDataFile: () => ipcRenderer.invoke("state:data-file"),
 });
+
+contextBridge.exposeInMainWorld("dailyWorkWindow", {
+  mode: (mode, recordId) => ipcRenderer.invoke("window:mode", mode, recordId),
+  expand: (open) => ipcRenderer.invoke("window:expand", open),
+  move: (phase) => ipcRenderer.invoke("window:move", phase),
+  menu: () => ipcRenderer.invoke("window:menu"),
+  onCursorLeft: (callback) => ipcRenderer.on("window:cursor-left", () => callback()),
+  onRefresh: (callback) => ipcRenderer.on("window:refresh", (_, recordId) => callback(recordId)),
+});

@@ -6,6 +6,7 @@ const path = require("path");
 
 const root = path.resolve(__dirname, "..");
 const portableDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "daily-smoke-"));
+const windowStateFile = path.join(portableDataDir, "window-state.json");
 const testDataFile = path.join(portableDataDir, "test-data.json");
 
 async function switchView(page, viewName) {
@@ -18,6 +19,7 @@ async function main() {
     cwd: root,
     env: {
       ...process.env,
+      WINDOW_STATE_FILE: windowStateFile,
       DATA_FILE: "test-data.json",
       PORTABLE_EXECUTABLE_DIR: portableDataDir,
     },
@@ -348,6 +350,43 @@ async function main() {
     const restored = await page.evaluate(() => window.dailyWorkStorage.loadState());
     assert.strictEqual(restored.records.length, 11);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")), restored);
+    const miniWindow = electronApp.waitForEvent("window");
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
+    const mini = await miniWindow;
+    mini.on("pageerror", (error) => errors.push(error.message));
+    await mini.waitForFunction(() => typeof expandMini === "function" && !loading);
+    await mini.locator("#mini-ball").waitFor();
+    assert.strictEqual(await mini.locator("#mini-ball").textContent(),
+      await mini.evaluate(() => ballElapsed(state.records)));
+    assert.deepStrictEqual(await mini.evaluate(() => {
+      const now = new Date(2026, 11, 17, 16, 10);
+      const records = [
+        { date: "2026-12-17", end: "15:30" },
+        { date: "2026-12-16", end: "23:59" },
+        { date: "2026-12-17", end: "09:30" },
+      ];
+      return [ballElapsed(records, now), ballElapsed([], now),
+        ballElapsed([{ date: "2026-12-17", end: "17:00" }], now)];
+    }), ["0:40", "--", "--"]);
+    assert.strictEqual(JSON.parse(fs.readFileSync(windowStateFile, "utf8")).mode, "ball");
+
+    await mini.evaluate(() => expandMini(true));
+    await mini.selectOption('#entry-form [name="type"]', "需求沟通");
+    await mini.fill('#entry-form [name="start"]', "2350");
+    await mini.fill('#entry-form [name="end"]', "23：55");
+    await mini.fill('#entry-form [name="content"]', "精简模式快速录入");
+    await mini.locator('#entry-form [name="content"]').press("Control+Enter");
+    await mini.waitForFunction(() => !document.querySelector('#entry-form [name="content"]').value);
+    const updated = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
+    assert.strictEqual(updated.records.length, 12);
+    assert.strictEqual(updated.records.at(-1).content, "精简模式快速录入");
+    assert.strictEqual(updated.records.at(-1).end, "23:55");
+
+    await mini.locator("#mini-recent").click();
+    await page.waitForFunction(() => !document.querySelector(".app-shell").inert &&
+      document.querySelector('#entry-form [name="content"]').value === "精简模式快速录入");
+    assert.strictEqual(await page.locator("#entry-title").textContent(), "编辑工作记录");
+    assert.strictEqual(JSON.parse(fs.readFileSync(windowStateFile, "utf8")).mode, "full");
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();

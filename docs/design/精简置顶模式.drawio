@@ -1,0 +1,98 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="pin-mode" name="精简置顶模式 v2">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1800" pageHeight="1000" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- ========== 完整模式 ========== -->
+        <mxCell id="full" value="① 完整模式（现有大窗口）" style="swimlane;startSize=30;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="60" width="440" height="360" as="geometry" />
+        </mxCell>
+        <mxCell id="full-nav" value="侧边导航：记录 / 关联工作 / 时间线 / 统计 / 导出" style="rounded=1;whiteSpace=wrap;fillColor=#f5f5f5;strokeColor=#999999;" vertex="1" parent="full">
+          <mxGeometry x="20" y="50" width="130" height="290" as="geometry" />
+        </mxCell>
+        <mxCell id="full-main" value="记录表单 + 当日时间线&#xa;（现有完整功能）" style="rounded=1;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#999999;" vertex="1" parent="full">
+          <mxGeometry x="170" y="90" width="250" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="full-btn" value="◉ 收成小球（新增按钮）" style="rounded=1;whiteSpace=wrap;fillColor=#fff2cc;strokeColor=#d6b656;fontStyle=1;" vertex="1" parent="full">
+          <mxGeometry x="250" y="45" width="170" height="34" as="geometry" />
+        </mxCell>
+
+        <!-- ========== 小球 ========== -->
+        <mxCell id="ball-lane" value="② 小球（默认状态，常驻置顶桌面）" style="swimlane;startSize=30;fillColor=#e1d5e7;strokeColor=#9673a6;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="560" y="60" width="300" height="360" as="geometry" />
+        </mxCell>
+        <mxCell id="ball" value="0:40" style="ellipse;whiteSpace=wrap;aspect=fixed;fillColor=#60a917;fontColor=#ffffff;strokeColor=#2D7600;fontStyle=1;fontSize=14;" vertex="1" parent="ball-lane">
+          <mxGeometry x="115" y="60" width="64" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="ball-desc" value="• 直径约 64px，圆形、无边框、始终置顶&#xa;• 球上显示「距上一条记录结束到现在」的时长&#xa;  （例：上一条 15:30 结束，现在 16:10 → 0:40），每分钟刷新&#xa;• 今天还没有记录时显示「--」，不跨天计算&#xa;• 今日总时长放在展开小窗的顶栏&#xa;• 可拖动到屏幕任意位置，松手后吸附屏幕边缘&#xa;• 鼠标悬停约 0.3 秒 → 展开成小窗&#xa;• 双击 → 回到完整模式&#xa;• 右键菜单：回到完整模式 / 退出" style="text;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;" vertex="1" parent="ball-lane">
+          <mxGeometry x="15" y="140" width="275" height="210" as="geometry" />
+        </mxCell>
+
+        <!-- ========== 展开小窗 ========== -->
+        <mxCell id="mini" value="③ 悬停展开的小窗（约 360 × 400，仍置顶）" style="swimlane;startSize=30;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="940" y="60" width="380" height="460" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-top" value="12月17日 周四 · 今日已记 5h20m　　⤢ 完整模式" style="rounded=0;whiteSpace=wrap;align=left;spacingLeft=8;fillColor=#f5f5f5;strokeColor=#999999;fontSize=11;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="40" width="360" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-last" value="最近 1 条：14:00–15:30 开发实现 · 每日工作记录工具（点击 → 完整模式编辑）" style="rounded=1;whiteSpace=wrap;align=left;spacingLeft=8;fillColor=#ffffff;strokeColor=#cccccc;fontSize=11;fontColor=#666666;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="82" width="360" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-type" value="工作类型 ▾（默认沿用上一条）" style="rounded=1;whiteSpace=wrap;align=left;spacingLeft=8;fillColor=#ffffff;strokeColor=#999999;fontSize=11;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="126" width="175" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-item" value="关联工作 ▾（不含已归档）" style="rounded=1;whiteSpace=wrap;align=left;spacingLeft=8;fillColor=#ffffff;strokeColor=#999999;fontSize=11;" vertex="1" parent="mini">
+          <mxGeometry x="195" y="126" width="175" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-start" value="开始 15:30（默认=上一条结束）" style="rounded=1;whiteSpace=wrap;align=left;spacingLeft=8;fillColor=#ffffff;strokeColor=#999999;fontSize=11;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="166" width="175" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-end" value="结束 ____（默认=现在）" style="rounded=1;whiteSpace=wrap;align=left;spacingLeft=8;fillColor=#ffffff;strokeColor=#999999;fontSize=11;" vertex="1" parent="mini">
+          <mxGeometry x="195" y="166" width="175" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-content" value="工作内容（必填，3 行）" style="rounded=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=8;spacingTop=6;fillColor=#ffffff;strokeColor=#999999;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="208" width="360" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-note" value="＋ 备注（默认折叠）" style="text;align=left;spacingLeft=8;fontColor=#666666;fontSize=11;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="292" width="200" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-submit" value="加入今日记录（Ctrl+Enter）" style="rounded=1;whiteSpace=wrap;fillColor=#60a917;fontColor=#ffffff;strokeColor=#2D7600;fontStyle=1;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="322" width="360" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-out" value="不放：统计 / 时间线全量 / 关联工作管理 / 导出" style="text;align=center;fontColor=#b85450;fontSize=11;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="370" width="360" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="mini-collapse" value="收起规则：鼠标移出约 1 秒后收回小球；&#xa;但输入框有焦点或内容未提交时不收，草稿保留" style="text;whiteSpace=wrap;align=center;fontColor=#9673a6;fontSize=11;fontStyle=1;" vertex="1" parent="mini">
+          <mxGeometry x="10" y="400" width="360" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- ========== 切换箭头 ========== -->
+        <mxCell id="e1" value="点「收成小球」" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="full" target="ball-lane">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" value="鼠标悬停" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;strokeWidth=2;" edge="1" parent="1" source="ball-lane" target="mini">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points"><mxPoint x="900" y="180" /><mxPoint x="900" y="180" /></Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e3" value="鼠标移出（无未提交内容）" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;strokeWidth=2;dashed=1;" edge="1" parent="1" source="mini" target="ball-lane">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points"><mxPoint x="900" y="360" /><mxPoint x="900" y="360" /></Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e4" value="双击小球 / 点「⤢ 完整模式」&#xa;恢复原大小和位置，取消置顶" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;strokeWidth=2;dashed=1;" edge="1" parent="1" source="mini" target="full">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points"><mxPoint x="1130" y="580" /><mxPoint x="260" y="580" /></Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- ========== 配置文件 ========== -->
+        <mxCell id="cfg" value="&lt;b&gt;④ 配置文件（不进 daily-data.json）&lt;/b&gt;&lt;br&gt;&lt;br&gt;新文件：&lt;b&gt;window-state.json&lt;/b&gt;&lt;br&gt;位置：每台电脑本机的应用配置目录（Windows：%APPDATA%\每日工作记录\）&lt;br&gt;&lt;br&gt;内容示例：&lt;br&gt;{ mode: &quot;ball&quot; | &quot;full&quot;,&lt;br&gt;&amp;nbsp;&amp;nbsp;full: { x, y, width, height },&lt;br&gt;&amp;nbsp;&amp;nbsp;ball: { x, y } }&lt;br&gt;&lt;br&gt;启动时按上次退出的模式和位置打开。&lt;br&gt;&lt;br&gt;&lt;b&gt;为什么不放在 daily-data.json 旁边：&lt;/b&gt;数据文件会通过百度云在多台电脑间同步，而窗口位置是每台电脑各自的（屏幕大小不一样）。放进同步目录的话，A 电脑上的位置会把 B 电脑的覆盖掉，甚至跑到屏幕外面去。另外启动时会检查记住的位置还在不在当前屏幕范围内，不在就回到默认位置。" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=12;fillColor=#f5f5f5;strokeColor=#666666;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1380" y="60" width="380" height="460" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

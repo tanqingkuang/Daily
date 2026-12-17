@@ -1221,3 +1221,121 @@ th {
 
 #retry-load { margin-left: 12px; }
 #retry-load[hidden] { display: none; }
+
+#mini-ball[hidden],
+#mini-panel[hidden] {
+  display: none;
+}
+
+body.mini-mode {
+  min-width: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.mini-mode .app-shell,
+.mini-mode:not(.mini-expanded) #storage-notice {
+  display: none;
+}
+
+#mini-ball {
+  display: block;
+  width: 64px;
+  height: 64px;
+  border: 0;
+  border-radius: 50%;
+  background: #225eb8;
+  color: white;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+#mini-ball:active {
+  cursor: grabbing;
+}
+
+#mini-panel {
+  height: 100vh;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+#mini-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+}
+
+#mini-full {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  min-height: 30px;
+}
+
+#mini-recent {
+  width: 100%;
+  margin: 8px 0;
+  padding: 7px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--text);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#mini-panel #entry-form {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+#mini-panel .panel-header,
+#mini-panel label:has([name="date"]),
+#mini-panel #cancel-entry-edit {
+  display: none;
+}
+
+#mini-panel .field-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#mini-panel .field {
+  min-width: 0;
+  gap: 3px;
+}
+
+#mini-panel :is(input, select, textarea) {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 7px;
+}
+
+#mini-panel textarea {
+  height: 64px;
+  resize: vertical;
+}
+
+#mini-panel details {
+  grid-column: 1 / -1;
+}
+
+#mini-panel summary {
+  cursor: pointer;
+}
+
+#mini-panel .form-actions {
+  margin-top: 8px;
+}
