@@ -113,6 +113,8 @@ dist/每日工作记录.exe
 
 `daily-data.json` 使用 `schemaVersion: 2`。方向是根节点，项目挂在方向下，工作项挂在项目下或留在「未整理」。同一父节点下按 `order` 排序。时间片通过 `taskId` 引用工作项。
 
+普通工作项可设置 `priority`（`high`、`medium`、`low`）和 `deadline`（本地日历日期，格式为 `YYYY-MM-DD`）。两个字段均可省略，固定「临时工作」不支持这两个字段。旧版 v2 数据可直接读取。
+
 ```json
 {
   "schemaVersion": 2,

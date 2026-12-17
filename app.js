@@ -174,6 +174,21 @@ function formatDate(date) {
   return `${year}-${month}-${day}`;
 }
 
+function deadlineStatus(deadline, done, today = new Date()) {
+  if (typeof deadline !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return null;
+  const timestamp = Date.parse(deadline);
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== deadline) return null;
+  const localDay = formatDate(today);
+  // 用 UTC 日期编号相减，避免夏令时使本地两天之间少于或多于 24 小时。
+  const days = (timestamp - Date.parse(localDay)) / 86400000;
+  const date = deadline.slice(0, 4) === localDay.slice(0, 4) ? deadline.slice(5) : deadline;
+  if (done) return { text: date, kind: "date" };
+  if (days < 0) return { text: `⚠ 已过期 ${-days} 天`, kind: "overdue" };
+  if (days === 0) return { text: "⏰ 今天到期", kind: "today" };
+  if (days === 1) return { text: "明天到期", kind: "tomorrow" };
+  return { text: `${date} 到期`, kind: "date" };
+}
+
 function formatLongDate(dateString) {
   const date = parseDate(dateString);
   return new Intl.DateTimeFormat("zh-CN", {
@@ -315,31 +330,235 @@ function taskStatus(task) {
   return task.done ? "（已完成）" : "";
 }
 
-function renderWorkItemSelect(preferredId) {
-  const form = document.querySelector("#entry-form");
-  const select = form.elements.taskId;
-  const editTaskId = state.records.find((record) => record.id === form.elements.recordId.value)?.taskId;
-  const groups = new Map();
+let entryTaskPicker;
+
+function createTaskPicker(container, { onChange, getEditTaskId } = {}) {
+  container.classList.add("task-picker");
+  container.innerHTML = '<input type="hidden" name="taskId">';
+  const field = container.firstElementChild;
+  let groups;
+  let directionGroup;
+  let projectGroup;
+
+  function createSegment(key, label, getOptions, choose) {
+    const segment = document.createElement("div");
+    const listId = `${container.id}-${key}-options`;
+    segment.className = "task-picker-segment";
+    segment.dataset.pickerSegment = key;
+    segment.innerHTML = `
+      <input type="text" role="combobox" aria-label="${label}" placeholder="${label}"
+        autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="${listId}">
+      <span class="task-picker-arrow" aria-hidden="true">⌄</span>
+      <div id="${listId}" role="listbox" aria-label="${label}" hidden></div>`;
+    container.append(segment);
+    const input = segment.firstElementChild;
+    const list = segment.lastElementChild;
+    let options = [];
+    let active = -1;
+    let selected;
+
+    function highlight(index) {
+      list.children[active]?.classList.remove("active");
+      active = index;
+      const option = list.children[active];
+      if (option) {
+        option.classList.add("active");
+        input.setAttribute("aria-activedescendant", option.id);
+        option.scrollIntoView({ block: "nearest" });
+      } else {
+        input.removeAttribute("aria-activedescendant");
+      }
+    }
+
+    function show(query = "") {
+      const search = query.trim().toLowerCase();
+      options = getOptions().filter(({ label, name = label }) => name.toLowerCase().includes(search));
+      list.replaceChildren(...options.map((option, index) => {
+        const row = document.createElement("div");
+        row.id = `${listId}-${index}`;
+        row.dataset.optionId = option.id ?? "";
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(option === selected));
+        row.textContent = option.label;
+        return row;
+      }));
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      highlight(-1);
+    }
+
+    function close() {
+      list.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.value = selected?.label ?? "";
+      highlight(-1);
+    }
+
+    function open() {
+      if (input.disabled || !list.hidden) return;
+      show();
+      input.select();
+    }
+
+    function commit(index) {
+      if (options[index]) choose(options[index]);
+    }
+
+    input.addEventListener("focus", open);
+    input.addEventListener("click", () => {
+      open();
+      if (input.value === selected?.label) input.select();
+    });
+    input.addEventListener("blur", close);
+    input.addEventListener("input", () => show(input.value));
+    list.addEventListener("mousedown", (event) => event.preventDefault());
+    list.addEventListener("click", (event) => commit([...list.children].indexOf(event.target)));
+    input.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        open();
+        if (options.length) {
+          const next = event.key === "ArrowDown" ? active + 1 : active < 0 ? options.length - 1 : active - 1;
+          highlight(Math.max(0, Math.min(next, options.length - 1)));
+        }
+      } else if (!list.hidden && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      } else if (!list.hidden && event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        commit(active < 0 && options.length === 1 ? 0 : active);
+      }
+    });
+    return {
+      select(option, disabled = false) {
+        selected = option;
+        input.disabled = disabled;
+        input.title = option?.label ?? "";
+        close();
+      },
+      focus() {
+        input.focus();
+        open();
+      },
+    };
+  }
+
+  function selectTask(task) {
+    field.value = task?.id ?? "";
+    workItem.select(task);
+  }
+
+  const direction = createSegment("direction", "方向", () => groups, (option) => {
+    const changed = directionGroup !== option;
+    if (changed) {
+      directionGroup = option;
+      projectGroup = option.id === null ? option.options[0] : undefined;
+      selectTask();
+    }
+    direction.select(directionGroup);
+    project.select(projectGroup, option.id === null);
+    if (changed) onChange?.(field.value);
+    if (option.id === null) workItem.focus();
+    else project.focus();
+  });
+  const project = createSegment("project", "项目", () => directionGroup?.options ?? [], (option) => {
+    if (projectGroup !== option) {
+      projectGroup = option;
+      selectTask();
+      onChange?.(field.value);
+    }
+    project.select(projectGroup);
+    workItem.focus();
+  });
+  const workItem = createSegment("task", "工作项", () => projectGroup?.options ?? [], (task) => {
+    selectTask(task);
+    onChange?.(field.value);
+  });
+
+  function taskPath(taskId) {
+    for (const direction of groups) {
+      for (const project of direction.options) {
+        const task = project.options.find(({ id }) => id === taskId);
+        if (task) return [direction, project, task];
+      }
+    }
+  }
+
+  function setValue(taskId, fallbackId) {
+    const [chosenDirection, chosenProject, task] =
+      taskPath(taskId) ?? taskPath(fallbackId) ?? taskPath("task-temp") ?? [];
+    directionGroup = chosenDirection;
+    projectGroup = chosenProject;
+    direction.select(directionGroup);
+    project.select(projectGroup, directionGroup?.id === null);
+    selectTask(task);
+  }
+
+  function refresh() {
+    groups = taskPickerGroups(getEditTaskId?.());
+    setValue(field.value, latestRecord(state.records)?.taskId);
+  }
+
+  refresh();
+  return { setValue, getValue: () => field.value, refresh };
+}
+
+function taskPickerGroups(editTaskId) {
+  const taskTimes = new Map();
+  const projectTimes = new Map();
+  const directionTimes = new Map();
+  for (const record of state.records) {
+    const time = record.date + record.end;
+    const projectId = getNode(record.taskId)?.parentId;
+    const directionId = getNode(projectId)?.parentId ?? null;
+    for (const [times, id] of [[taskTimes, record.taskId], [projectTimes, projectId], [directionTimes, directionId]]) {
+      if (time > (times.get(id) ?? "")) times.set(id, time);
+    }
+  }
+  const compare = (times) => (a, b) =>
+    (times.get(b.id) ?? "").localeCompare(times.get(a.id) ?? "") || a.order - b.order;
+  const directions = new Map();
+  const projects = new Map();
   for (const task of state.nodes) {
     if (task.kind !== "task") continue;
     const status = taskStatus(task);
     if (status && task.id !== editTaskId) continue;
-    const path = nodePath(task.id);
-    const key = task.parentId;
-    if (!groups.has(key)) groups.set(key, { label: path.length === 1 ? "未整理" :
-      path.slice(0, 2).map((node) => node.name).join(" / "), options: [] });
-    groups.get(key).options.push(`<option value="${escapeHtml(task.id)}">${escapeHtml(task.name + status)}</option>`);
+    const project = getNode(task.parentId);
+    const direction = getNode(project?.parentId);
+    const directionId = direction?.id ?? null;
+    if (!directions.has(directionId)) directions.set(directionId, {
+      id: directionId, label: direction?.name ?? "未整理", order: direction?.order ?? Infinity, options: [],
+    });
+    if (!projects.has(task.parentId)) {
+      const group = { id: task.parentId, label: project?.name ?? "—", order: project?.order ?? 0, options: [] };
+      projects.set(task.parentId, group);
+      directions.get(directionId).options.push(group);
+    }
+    projects.get(task.parentId).options.push({ id: task.id, label: task.name + status, name: task.name, order: task.order });
   }
-  const chosen = preferredId ?? (select.value || latestRecord(state.records)?.taskId);
-  select.innerHTML = [...groups.values()].map(({ label, options }) =>
-    `<optgroup label="${escapeHtml(label)}">${options.join("")}</optgroup>`).join("");
-  select.value = [...select.options].some((option) => option.value === chosen) ? chosen : "task-temp";
+  for (const { options } of projects.values()) options.sort(compare(taskTimes));
+  for (const { options } of directions.values()) options.sort(compare(projectTimes));
+  return [...directions.values()].sort(compare(directionTimes));
+}
+
+function renderWorkItemSelect(preferredId) {
+  const form = document.querySelector("#entry-form");
+  entryTaskPicker ??= createTaskPicker(document.querySelector("#entry-task-picker"), {
+    getEditTaskId: () => state.records.find((record) => record.id === form.elements.recordId.value)?.taskId,
+  });
+  const chosen = preferredId ?? (entryTaskPicker.getValue() || latestRecord(state.records)?.taskId);
+  entryTaskPicker.refresh();
+  entryTaskPicker.setValue(chosen);
 }
 
 const toggledNodes = new Set();
 const openArchives = new Set();
+const openCompleted = new Set();
 const FLOATING = "floating";
 const ROOT = "root";
+const PRIORITIES = ["high", "medium", "low"];
 
 function nodeChildren(kind, parentId) {
   return state.nodes.filter((node) => node.kind === kind && node.parentId === parentId)
@@ -347,6 +566,7 @@ function nodeChildren(kind, parentId) {
 }
 
 function renderWorkItems() {
+  const today = new Date();
   document.querySelector("#tree-menu").hidden = true;
   const totals = new Map();
   let floatingMinutes = 0;
@@ -358,34 +578,47 @@ function renderWorkItems() {
   }
   function branch(nodes, group) {
     const archived = nodes.filter((node) => node.archived);
-    return nodes.filter((node) => !node.archived).map(row).join("") + (archived.length ?
+    const completed = nodes.filter((node) => !node.archived && node.kind === "task" && node.done);
+    return nodes.filter((node) => !node.archived && !(node.kind === "task" && node.done)).map(row).join("") + (archived.length ?
       `<details class="tree-archive" data-archive="${escapeHtml(group)}" ${openArchives.has(group) ? "open" : ""}>
         <summary>已归档（${archived.length}）</summary>${archived.map(row).join("")}
+      </details>` : "") + (completed.length ?
+      `<details class="tree-completed" data-completed="${escapeHtml(group)}" ${openCompleted.has(group) ? "open" : ""}>
+        <summary>已完成（${completed.length}）</summary>${completed.map(row).join("")}
       </details>` : "");
   }
   function row(node) {
     const { id, kind } = node;
     const childKind = kind === "direction" ? "project" : "task";
     const expandable = kind !== "task";
+    const priority = !expandable && !node.fixed && PRIORITIES.includes(node.priority) && node.priority;
+    const deadline = !expandable && !node.fixed &&
+      deadlineStatus(node.deadline, node.done || nodePath(id).some((entry) => entry.archived), today);
     const open = toggledNodes.has(id) === (kind === "project");
     return `<div class="tree-node">
-      <div class="tree-row" data-node="${escapeHtml(id)}" draggable="${kind !== "direction" && !node.fixed}">
+      <div class="tree-row tree-${kind}${priority ? " tree-priority-" + priority : ""}" data-node="${escapeHtml(id)}" draggable="${kind !== "direction" && !node.fixed}">
         ${expandable ? `<button type="button" class="text-button tree-toggle" aria-expanded="${open}" aria-label="${open ? "折叠" : "展开"}" data-action="tree-toggle" data-id="${escapeHtml(id)}">${open ? "▾" : "▸"}</button>` : ""}
+        ${!expandable && !node.fixed ? `<input type="checkbox" class="tree-complete" aria-label="完成：${escapeHtml(node.name)}"${node.done ? " checked" : ""} />` : ""}
+        ${kind === "project" ? '<span class="tree-project-icon" aria-hidden="true">📁</span>' : ""}
         <span class="tree-name${node.done ? " tree-done" : ""}" title="${escapeHtml(node.description ?? "")}">${escapeHtml(node.name)}</span>
         <span class="tree-duration">${formatReportDuration(totals.get(id) ?? 0)}</span>
+        ${deadline ? `<span class="tree-deadline tree-deadline-${deadline.kind}">${deadline.text}</span>` : ""}
         ${expandable ? `<button type="button" class="text-button tree-add" data-action="tree-plus" data-id="${escapeHtml(id)}" aria-label="${kind === "direction" ? "新建项目" : "新建工作项"}" title="${kind === "direction" ? "新建项目" : "新建工作项"}">+</button>` : ""}
       </div>
       ${expandable && open ? `<div class="tree-children">${branch(nodeChildren(childKind, id), "node:" + id)}</div>` : ""}
     </div>`;
   }
   const open = !toggledNodes.has(FLOATING);
-  document.querySelector("#work-map").innerHTML = branch(nodeChildren("direction", null), ROOT) + `
-    <div class="tree-row" data-floating>
+  const unsorted = nodeChildren("task", null).filter((node) => !node.fixed && !node.archived && !node.done).length;
+  document.querySelector("#work-map").innerHTML = `
+    <div class="tree-row tree-direction" data-floating>
       <button class="text-button tree-toggle" aria-expanded="${open}" aria-label="${open ? "折叠未整理" : "展开未整理"}" data-action="tree-toggle-floating" type="button">${open ? "▾" : "▸"}</button>
-      <span>未整理</span><span class="tree-duration">${formatReportDuration(floatingMinutes)}</span>
+      <span class="tree-floating-name">未整理</span><span class="tree-duration">${formatReportDuration(floatingMinutes)}</span>
+      ${unsorted ? `<span class="tree-badge" title="${unsorted} 个工作项待整理到项目">${unsorted} 待整理</span>` : ""}
       <button type="button" class="text-button tree-add" data-action="tree-plus" aria-label="新建浮动工作项" title="新建浮动工作项">+</button>
     </div>
-    ${open ? `<div class="tree-children">${branch(nodeChildren("task", null), FLOATING)}</div>` : ""}`;
+    ${open ? `<div class="tree-children">${branch(nodeChildren("task", null), FLOATING)}</div>` : ""}` +
+    branch(nodeChildren("direction", null), ROOT);
 }
 
 function renderTimeline() {
@@ -623,7 +856,6 @@ function fillForm(entry) {
   const form = document.querySelector("#entry-form");
   form.elements.date.value = entry.date ?? document.querySelector("#timeline-date").value;
   renderWorkItemSelect(entry.taskId);
-  form.elements.taskId.value = entry.taskId;
   form.elements.content.value = entry.content;
   form.elements.note.value = entry.note;
   form.elements.start.value = entry.start;
@@ -743,6 +975,15 @@ function bindTree() {
   const menu = document.querySelector("#tree-menu");
   const dialog = document.querySelector("#tree-dialog");
   const form = dialog.querySelector("form");
+  const taskDialog = document.querySelector("#task-dialog");
+  const taskForm = taskDialog.querySelector("form");
+  const fields = taskForm.elements;
+  const priorityPills = taskForm.querySelectorAll("[data-priority]");
+  const datePills = taskForm.querySelectorAll("[data-date]");
+  const customDate = taskForm.querySelector('[data-date="custom"]');
+  let priority = "";
+  let taskId;
+  let dragFromCheckbox;
   let draggedId;
   let draft;
 
@@ -769,6 +1010,92 @@ function bindTree() {
     return false;
   }
 
+  function selectPriority(value) {
+    priority = value;
+    for (const pill of priorityPills) pill.setAttribute("aria-pressed", pill.dataset.priority === value);
+  }
+
+  function setDeadline(value, choice, now = new Date()) {
+    fields.deadline.value = value;
+    for (const pill of datePills) pill.setAttribute("aria-pressed", pill.dataset.date === choice);
+    const dateLabel = value.startsWith(now.getFullYear() + "-") ? value.slice(5) : value;
+    customDate.textContent = (choice === "custom" ? dateLabel : "选择日期") + " ˅";
+  }
+
+  for (const pill of priorityPills) {
+    pill.addEventListener("click", () => selectPriority(priority === pill.dataset.priority ? "" : pill.dataset.priority));
+  }
+  for (const pill of datePills) {
+    pill.addEventListener("click", () => {
+      const choice = pill.dataset.date;
+      if (choice === "custom") {
+        if (typeof fields.deadline.showPicker === "function") fields.deadline.showPicker();
+        else {
+          fields.deadline.focus();
+          fields.deadline.click();
+        }
+        return;
+      }
+      const date = new Date();
+      if (choice === "tomorrow") date.setDate(date.getDate() + 1);
+      setDeadline(choice ? formatDate(date) : "", choice);
+    });
+  }
+  fields.deadline.addEventListener("change", () => {
+    const value = fields.deadline.value;
+    setDeadline(value, value ? "custom" : "");
+  });
+
+  function editTask(node) {
+    if (node.fixed || saving || loading) return;
+    taskId = node.id;
+    fields.name.value = node.name;
+    selectPriority(node.priority ?? "");
+    const now = new Date();
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const value = node.deadline ?? "";
+    let choice = "";
+    if (value) {
+      if (value === formatDate(now)) choice = "today";
+      else if (value === formatDate(tomorrow)) choice = "tomorrow";
+      else choice = "custom";
+    }
+    setDeadline(value, choice, now);
+    fields.description.value = node.description ?? "";
+    taskDialog.showModal();
+  }
+
+  function saveTask(node, changes) {
+    const updated = { ...node, ...changes };
+    for (const field of ["priority", "deadline", "done", "description"]) {
+      if (Object.hasOwn(changes, field) && !updated[field]) delete updated[field];
+    }
+    return saveNodes(state.nodes.map((entry) => entry === node ? updated : entry));
+  }
+
+  document.querySelector("#cancel-task-edit").addEventListener("click", () => taskDialog.close());
+  taskForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = fields.name.value.trim();
+    const node = getNode(taskId);
+    if (!name || saving || loading || !node || node.fixed) return;
+    taskDialog.close();
+    void saveTask(node, {
+      name, priority, deadline: fields.deadline.value, description: fields.description.value.trim(),
+    });
+  });
+
+  map.addEventListener("change", async (event) => {
+    const checkbox = event.target;
+    if (!checkbox.matches(".tree-complete")) return;
+    const node = getNode(checkbox.closest(".tree-row").dataset.node);
+    const done = checkbox.checked;
+    if (saving || loading || !(await saveTask(node, { done }))) {
+      checkbox.checked = Boolean(node.done);
+    }
+  });
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const name = form.elements.name.disabled ? draft.name : form.elements.name.value.trim();
@@ -783,10 +1110,12 @@ function bindTree() {
   document.querySelector("#add-direction").addEventListener("click", () => edit(null, "direction", null));
 
   map.addEventListener("toggle", (event) => {
-    const key = event.target.dataset.archive;
+    const { archive, completed } = event.target.dataset;
+    const key = archive ?? completed;
     if (!key || !event.target.isConnected) return;
-    if (event.target.open) openArchives.add(key);
-    else openArchives.delete(key);
+    const groups = archive ? openArchives : openCompleted;
+    if (event.target.open) groups.add(key);
+    else groups.delete(key);
   }, true);
 
   map.addEventListener("click", (event) => {
@@ -853,8 +1182,12 @@ function bindTree() {
   });
 
   map.addEventListener("dblclick", (event) => {
-    const name = event.target.closest(".tree-name");
-    if (name) rename(name, getNode(name.closest(".tree-row").dataset.node));
+    // 工作项整行（复选框除外）双击都打开设置框；方向/项目仍只在名称上双击改名。
+    const row = event.target.closest(".tree-row[data-node]");
+    const node = row && getNode(row.dataset.node);
+    if (!node || event.target.closest("input, button")) return;
+    if (node.kind === "task") editTask(node);
+    else if (event.target.closest(".tree-name")) rename(event.target.closest(".tree-name"), node);
   });
 
   let menuRow;
@@ -873,7 +1206,7 @@ function bindTree() {
   document.addEventListener("scroll", closeMenu, true);
 
   view.addEventListener("contextmenu", (event) => {
-    if (event.target.closest("input, textarea, dialog, .tree-archive > summary, #tree-menu")) return;
+    if (event.target.closest("input, textarea, dialog, .tree-archive > summary, .tree-completed > summary, #tree-menu")) return;
     event.preventDefault();
     closeMenu();
     const row = event.target.closest(".tree-row");
@@ -886,8 +1219,7 @@ function bindTree() {
     } else {
       if (node.kind === "direction") actions.push(["tree-add-project", "新建项目"]);
       if (node.kind === "project") actions.push(["tree-add-task", "新建工作项"]);
-      if (node.kind === "task") actions.push(["tree-done", node.done ? "取消完成" : "标记完成"]);
-      actions.push(["tree-rename", "重命名"]);
+      if (node.kind === "task") actions.push(["tree-settings", "设置…"]);
       if (node.kind === "project") actions.push(["tree-description", "编辑描述"]);
       actions.push(["tree-archive", node.archived ? "激活" : "归档"], ["tree-delete", "删除"]);
     }
@@ -914,11 +1246,10 @@ function bindTree() {
       return;
     }
     if (!node || node.fixed) return;
-    if (action === "tree-rename") rename(row.querySelector(".tree-name"), node);
+    if (action === "tree-settings") editTask(node);
     if (action === "tree-description") edit(node);
-    if (action === "tree-archive" || action === "tree-done") {
-      const field = action === "tree-archive" ? "archived" : "done";
-      await saveNodes(state.nodes.map((entry) => entry === node ? { ...entry, [field]: !entry[field] } : entry));
+    if (action === "tree-archive") {
+      await saveNodes(state.nodes.map((entry) => entry === node ? { ...entry, archived: !entry.archived } : entry));
     }
     if (action === "tree-delete") {
       if (state.nodes.some((entry) => entry.parentId === id) ||
@@ -957,9 +1288,12 @@ function bindTree() {
   function clearDrop() {
     map.querySelector(".tree-drop")?.classList.remove("tree-drop");
   }
+  map.addEventListener("pointerdown", (event) => {
+    dragFromCheckbox = event.target.matches(".tree-complete");
+  });
   map.addEventListener("dragstart", (event) => {
     const row = event.target.closest('[draggable="true"]');
-    if (!row || saving || loading) return event.preventDefault();
+    if (!row || dragFromCheckbox || saving || loading) return event.preventDefault();
     draggedId = row.dataset.node;
     event.dataTransfer.setData("text/plain", draggedId);
     event.dataTransfer.effectAllowed = "move";

@@ -14,6 +14,41 @@ async function switchView(page, viewName) {
   await page.locator(`.nav-item[data-view="${viewName}"]`).click();
 }
 
+function pickerSegment(page, segment) {
+  return page.locator(`#entry-task-picker [data-picker-segment="${segment}"]`);
+}
+
+function pickerOption(segment, id) {
+  return segment.getByRole("option").and(segment.locator(`[data-option-id="${id}"]`));
+}
+
+async function assertPickerOpen(segment) {
+  const input = segment.getByRole("combobox");
+  assert.strictEqual(await input.getAttribute("aria-expanded"), "true");
+  assert(await input.evaluate((element) => document.activeElement === element));
+}
+
+async function selectPickerProject(page, directionId, projectId) {
+  const direction = pickerSegment(page, "direction");
+  await direction.getByRole("combobox").click();
+  await pickerOption(direction, directionId).click();
+  const project = pickerSegment(page, "project");
+  if (directionId === "") {
+    assert(await project.getByRole("combobox").isDisabled());
+    assert.strictEqual(await project.getByRole("combobox").inputValue(), "—");
+  } else {
+    await assertPickerOpen(project);
+    await pickerOption(project, projectId).click();
+  }
+  const task = pickerSegment(page, "task");
+  await assertPickerOpen(task);
+  return task;
+}
+
+async function selectPickerTask(page, directionId, projectId, taskId) {
+  await pickerOption(await selectPickerProject(page, directionId, projectId), taskId).click();
+}
+
 async function main() {
   const launchOptions = {
     args: ["--disable-gpu", "--disable-software-rasterizer", `--user-data-dir=${path.join(portableDataDir, "profile")}`, "."],
@@ -70,7 +105,7 @@ async function main() {
       schemaVersion: 2, plans: {},
       nodes: [
         TEMP_TASK,
-        { id: "dev", kind: "direction", name: "开发实现", parentId: null, order: 0, createdAt },
+        { id: "dev", kind: "direction", name: "开发实现", parentId: null, order: 2, createdAt },
         { id: "review", kind: "direction", name: "需求沟通", parentId: null, order: 1, createdAt },
         { id: "tool", kind: "project", name: "每日工作记录工具 <script>bad()</script>", parentId: "dev", archived: true, order: 0, createdAt },
         { id: "meeting", kind: "project", name: "产品", parentId: "review", order: 0, createdAt },
@@ -116,11 +151,37 @@ async function main() {
     }
 
     await switchView(page, "record");
-    const options = await page.locator("#work-item-select").textContent();
-    assert(options.includes("需求评审"));
-    assert(!options.includes("已验收事项"));
-    assert(!options.includes("未分类"));
-    assert.strictEqual(await page.locator('#work-item-select optgroup[label="需求沟通 / 产品"]').count(), 1);
+    const directionPicker = pickerSegment(page, "direction");
+    const directionInput = directionPicker.getByRole("combobox");
+    const projectPicker = pickerSegment(page, "project");
+    const projectInput = projectPicker.getByRole("combobox");
+    await directionInput.click();
+    assert.strictEqual(await pickerOption(directionPicker, "dev").count(), 0);
+    await directionInput.fill("求沟");
+    assert.strictEqual(await directionPicker.getByRole("option").count(), 1);
+    await pickerOption(directionPicker, "review").click();
+    await assertPickerOpen(projectPicker);
+    await projectInput.fill("不存在");
+    assert.strictEqual(await projectPicker.getByRole("option").count(), 0);
+    await projectInput.fill("品");
+    assert.strictEqual(await projectPicker.getByRole("option").count(), 1);
+    await pickerOption(projectPicker, "meeting").click();
+    const taskPicker = pickerSegment(page, "task");
+    await assertPickerOpen(taskPicker);
+    await pickerOption(taskPicker, "work-smoke-002").waitFor();
+    assert.strictEqual(await pickerOption(taskPicker, "done").count(), 0);
+    const taskInput = taskPicker.getByRole("combobox");
+    await taskInput.fill("不存在");
+    assert.strictEqual(await taskPicker.getByRole("option").count(), 0);
+    await taskInput.fill("求评");
+    assert.strictEqual(await taskPicker.getByRole("option").count(), 1);
+    await taskInput.press("ArrowDown");
+    await taskInput.press("Enter");
+    assert.strictEqual(await taskInput.inputValue(), "需求评审");
+
+    await selectPickerTask(page, "", null, "task-temp");
+    assert.strictEqual(await taskInput.inputValue(), "临时工作");
+    assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "task-temp");
 
     await switchView(page, "work-items");
     assert.strictEqual(await page.locator(".tree-archive[open]").count(), 0);
@@ -133,8 +194,16 @@ async function main() {
     assert.strictEqual(await page.locator("#timeline-list img").count(), 0);
     assert.strictEqual(await page.locator("#timeline-list script").count(), 0);
     await page.locator('[data-action="edit-record"][data-id="record-smoke-001"]').click();
-    assert.strictEqual(await page.locator("#work-item-select").inputValue(), "work-smoke-001");
-    assert((await page.locator("#work-item-select").textContent()).includes("（已归档）"));
+    assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "work-smoke-001");
+    assert.strictEqual(await taskInput.inputValue(), "未分类（已归档）");
+    assert.strictEqual(await directionInput.inputValue(), "开发实现");
+    assert.strictEqual(await projectInput.getAttribute("title"), "每日工作记录工具 <script>bad()</script>");
+    await directionInput.click();
+    assert.strictEqual(await directionPicker.getByRole("option").first().getAttribute("data-option-id"), "dev");
+    await directionInput.press("Escape");
+    await projectInput.click();
+    await pickerOption(projectPicker, "tool").waitFor();
+    await projectInput.press("Escape");
     await page.locator('#entry-form button[type="submit"]').click();
     await page.waitForSelector("#timeline-view.active");
     assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records[0].taskId, "work-smoke-001");
@@ -158,7 +227,7 @@ async function main() {
     // 新增记录端到端：宽松时间写法应被归一化，结束时间应同步到下次开始时间
     await page.locator("#close-export-modal").click();
     await switchView(page, "record");
-    await page.locator("#work-item-select").selectOption("work-smoke-002");
+    await selectPickerTask(page, "review", "meeting", "work-smoke-002");
     await page.locator('#entry-form textarea[name="content"]').fill("验证宽松时间输入与时间同步。");
     await page.locator('#entry-form input[name="start"]').fill("9:5");
     await page.locator('#entry-form input[name="end"]').fill("10:5");
@@ -249,6 +318,8 @@ async function main() {
       await page.locator("#tree-menu").getByRole("button", { name, exact: true }).click();
     }
     const meeting = page.locator('[data-node="meeting"]');
+    assert.strictEqual(await page.locator('[data-node="review"].tree-direction').count(), 1);
+    assert.strictEqual(await meeting.locator('.tree-project-icon[aria-hidden="true"]').textContent(), "📁");
     assert.strictEqual(await page.locator('[data-node="review"] .tree-toggle').getAttribute("aria-expanded"), "true");
     assert.strictEqual(await meeting.locator(".tree-toggle").getAttribute("aria-expanded"), "false");
     assert.strictEqual(await page.locator('[data-node="work-smoke-002"]').count(), 0);
@@ -260,27 +331,40 @@ async function main() {
     await treeAction(toolRow, "激活");
     await page.locator('.tree-archive [data-node="tool"]').waitFor({ state: "detached" });
     await switchView(page, "record");
-    assert((await page.locator("#work-item-select").textContent()).includes("未分类"));
+    await pickerOption(await selectPickerProject(page, "dev", "tool"), "work-smoke-001").waitFor();
     await switchView(page, "work-items");
     await treeAction(toolRow, "归档");
     await page.locator(".tree-archive summary").waitFor();
     assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).nodes.find((node) => node.id === "tool").archived, true);
 
     await meeting.locator(".tree-toggle").click();
+    const completed = page.locator('.tree-completed[data-completed="node:meeting"]');
+    await completed.getByText("已完成（1）", { exact: true }).waitFor();
+    assert.strictEqual(await completed.evaluate((group) => group.open), false);
     const reviewTask = page.locator('[data-node="work-smoke-002"]');
     const doneName = reviewTask.locator(".tree-name.tree-done");
-    await treeAction(reviewTask, "标记完成");
+    const reviewCheckbox = reviewTask.getByRole("checkbox", { name: "完成：需求评审" });
+    const persistedReview = () => JSON.parse(fs.readFileSync(testDataFile, "utf8")).nodes
+      .find((node) => node.id === "work-smoke-002");
+    await reviewCheckbox.check();
+    await completed.getByText("已完成（2）", { exact: true }).click();
+    await completed.locator('[data-node="work-smoke-002"]').waitFor();
     await doneName.waitFor();
+    assert.strictEqual(persistedReview().done, true);
     await switchView(page, "record");
-    assert(!(await page.locator("#work-item-select").textContent()).includes("需求评审"));
+    await directionInput.click();
+    assert.strictEqual(await pickerOption(directionPicker, "review").count(), 0);
     await switchView(page, "timeline");
     await page.locator('[data-action="edit-record"]').last().click();
-    assert.strictEqual(await page.locator("#work-item-select").inputValue(), "work-smoke-002");
-    assert((await page.locator("#work-item-select").textContent()).includes("需求评审（已完成）"));
+    assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "work-smoke-002");
+    assert.strictEqual(await taskInput.inputValue(), "需求评审（已完成）");
     await page.click("#cancel-entry-edit");
     await switchView(page, "work-items");
-    await treeAction(reviewTask, "取消完成");
+    await reviewCheckbox.uncheck();
     await doneName.waitFor({ state: "detached" });
+    await completed.getByText("已完成（1）", { exact: true }).waitFor();
+    await completed.locator('[data-node="work-smoke-002"]').waitFor({ state: "detached" });
+    assert(!Object.hasOwn(persistedReview(), "done"));
 
     const saved = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
     assert.strictEqual(saved.records.length, 2);
@@ -341,17 +425,100 @@ async function main() {
     const taskRow = await createNode(projectRow, "录入测试", "新建工作项");
     const taskId = await taskRow.getAttribute("data-node");
     const renamed = page.locator(`[data-node="${taskId}"]`);
-    const inlineName = renamed.getByRole("textbox", { name: "名称" });
+    const persistedTask = () => JSON.parse(fs.readFileSync(testDataFile, "utf8")).nodes.find((node) => node.id === taskId);
+    const taskDialog = page.locator("#task-dialog");
+    const taskName = taskDialog.getByRole("textbox", { name: "名称" });
+    const taskPriority = taskDialog.getByRole("button", { name: "中", exact: true });
+    const tomorrowPill = taskDialog.getByRole("button", { name: "明天", exact: true });
+    const customDatePill = taskDialog.locator('[data-date="custom"]');
+    const taskDeadline = taskDialog.locator('[name="deadline"]');
+    const taskDescription = taskDialog.locator('[name="description"]');
+    const saveTask = taskDialog.getByRole("button", { name: "保存", exact: true });
+    const { deadlineDay, customDay, customLabel } = await page.evaluate(() => {
+      const date = new Date();
+      const year = date.getFullYear();
+      date.setDate(date.getDate() + 1);
+      const deadlineDay = formatDate(date);
+      date.setDate(date.getDate() + 9);
+      const customDay = formatDate(date);
+      return { deadlineDay, customDay, customLabel: date.getFullYear() === year ? customDay.slice(5) : customDay };
+    });
+
     await renamed.locator(".tree-name").dblclick();
-    await inlineName.fill("放弃改名");
-    await inlineName.press("Escape");
-    await renamed.getByText("录入测试", { exact: true }).waitFor();
-    await page.locator('[data-node="task-temp"] .tree-name').dblclick();
+    await taskName.fill("   ");
+    await saveTask.click();
+    assert(await taskDialog.isVisible());
+    assert.strictEqual(persistedTask().name, "录入测试");
+    await taskName.fill("放弃改名");
+    await taskDialog.getByRole("button", { name: "取消", exact: true }).click();
+    assert.strictEqual(persistedTask().name, "录入测试");
+
+    const fixedTask = page.locator('[data-node="task-temp"]');
+    assert.strictEqual(await fixedTask.getByRole("checkbox").count(), 0);
+    await fixedTask.locator(".tree-name").dblclick();
+    assert(!(await taskDialog.isVisible()));
     assert.strictEqual(await page.locator(".tree-name-input").count(), 0);
-    await renamed.locator(".tree-name").dblclick();
-    await inlineName.fill("连续录入测试项");
-    await inlineName.press("Enter");
-    await renamed.getByText("连续录入测试项").waitFor();
+
+    await renamed.locator(".tree-duration").dblclick();
+    await taskPriority.click();
+    assert.strictEqual(await taskPriority.getAttribute("aria-pressed"), "true");
+    await taskName.fill("连续录入测试项");
+    await taskDescription.fill("工作项设置测试");
+    await tomorrowPill.click();
+    await taskName.press("Enter");
+    await renamed.getByText("连续录入测试项", { exact: true }).waitFor();
+    await renamed.and(page.locator(".tree-priority-medium")).waitFor();
+    await renamed.getByText("明天到期", { exact: true }).waitFor();
+    assert.strictEqual(await renamed.evaluate((row) => getComputedStyle(row).borderInlineStartColor), "rgb(245, 158, 11)");
+    assert.strictEqual(await renamed.locator(".tree-name").getAttribute("title"), "工作项设置测试");
+    const { name, priority, deadline, description } = persistedTask();
+    assert.deepStrictEqual({ name, priority, deadline, description }, {
+      name: "连续录入测试项", priority: "medium", deadline: deadlineDay, description: "工作项设置测试",
+    });
+
+    await treeAction(renamed, "设置…");
+    assert.strictEqual(await taskPriority.getAttribute("aria-pressed"), "true");
+    assert.strictEqual(await tomorrowPill.getAttribute("aria-pressed"), "true");
+    await customDatePill.click();
+    await taskDeadline.fill(customDay);
+    await taskDeadline.dispatchEvent("change");
+    assert.strictEqual(await customDatePill.textContent(), customLabel + " ˅");
+    assert.strictEqual(await customDatePill.getAttribute("aria-pressed"), "true");
+    await taskDialog.getByRole("button", { name: "没有日期", exact: true }).click();
+    await taskPriority.click();
+    assert.strictEqual(await taskPriority.getAttribute("aria-pressed"), "false");
+    await saveTask.click();
+    await renamed.and(page.locator(":not(.tree-priority-medium)")).waitFor();
+    await renamed.locator(".tree-deadline").waitFor({ state: "detached" });
+    assert(!Object.hasOwn(persistedTask(), "priority"));
+    assert(!Object.hasOwn(persistedTask(), "deadline"));
+
+    const taskCompleted = page.locator(`.tree-completed[data-completed="node:${projectId}"]`);
+    await renamed.getByRole("checkbox").check();
+    await taskCompleted.getByText("已完成（1）", { exact: true }).click();
+    await taskCompleted.locator(`[data-node="${taskId}"]`).waitFor();
+    await renamed.getByRole("checkbox").uncheck();
+    await taskCompleted.waitFor({ state: "detached" });
+
+    assert.deepStrictEqual(await page.evaluate(() => {
+      const today = new Date(2026, 11, 17);
+      return [
+        ["2026-12-14", false], ["2026-12-17", false], ["2026-12-18", false],
+        ["2026-12-20", false], ["2027-01-02", false], ["2026-12-14", true],
+      ].map(([date, done]) => deadlineStatus(date, done, today).text);
+    }), ["⚠ 已过期 3 天", "⏰ 今天到期", "明天到期", "12-20 到期", "2027-01-02 到期", "12-14"]);
+    for (const row of [directionId, projectId].map((id) => page.locator(`[data-node="${id}"]`))) {
+      await row.click({ button: "right" });
+      const menu = page.locator("#tree-menu");
+      await menu.waitFor();
+      assert.strictEqual(await menu.getByRole("button", { name: "重命名", exact: true }).count(), 0);
+      await page.keyboard.press("Escape");
+      await row.locator(".tree-name").dblclick();
+      const inlineName = row.getByRole("textbox", { name: "名称" });
+      await inlineName.fill("放弃改名");
+      await inlineName.press("Escape");
+      await row.locator(".tree-name").waitFor();
+    }
     await projectRow.hover();
     await projectRow.locator('[data-action="tree-plus"]').click();
     const plusInput = page.locator(".tree-name-input");
@@ -365,6 +532,10 @@ async function main() {
     assert.strictEqual(await page.locator('.tree-row[data-node] [data-action="tree-plus"]').filter({ visible: true }).count() <= 1, true);
     await renamed.dragTo(page.locator("[data-floating]"));
     await page.waitForFunction((id) => state.nodes.find((node) => node.id === id).parentId === null, taskId);
+    // 「未整理」置顶，并以角标提示待整理数量。
+    assert(await page.locator("#work-map > .tree-row").first().evaluate((row) => row.hasAttribute("data-floating")));
+    const unsortedCount = await page.evaluate(() => nodeChildren("task", null).filter((node) => !node.fixed && !node.archived && !node.done).length);
+    assert.strictEqual(await page.locator("[data-floating] .tree-badge").textContent(), `${unsortedCount} 待整理`);
     await renamed.dragTo(projectRow);
     await page.waitForFunction(({ id, parent }) => state.nodes.find((node) => node.id === id).parentId === parent,
       { id: taskId, parent: projectId });
@@ -393,7 +564,7 @@ async function main() {
       };
     });
     for (let i = 1; i <= 10; i++) {
-      await page.selectOption("#work-item-select", taskId);
+      await selectPickerTask(page, directionId, projectId, taskId);
       await page.fill('#entry-form [name="content"]', "第" + i + "条");
       await page.fill('#entry-form [name="start"]', "09:00");
       await page.fill('#entry-form [name="end"]', "09:05");
@@ -414,7 +585,7 @@ async function main() {
     assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 11);
     await switchView(page, "timeline");
     await page.locator('[data-action="edit-record"]').first().click();
-    await page.selectOption("#work-item-select", "task-temp");
+    await selectPickerTask(page, "", null, "task-temp");
     await submit.click();
     await page.waitForSelector("#timeline-view.active");
     assert((await page.locator("#timeline-list").textContent()).includes("未整理 / 临时工作"));
@@ -452,7 +623,7 @@ async function main() {
     assert.strictEqual(JSON.parse(fs.readFileSync(windowStateFile, "utf8")).mode, "ball");
 
     await mini.evaluate(() => expandMini(true));
-    await mini.selectOption("#work-item-select", "work-smoke-002");
+    await selectPickerTask(mini, "review", "meeting", "work-smoke-002");
     await mini.fill('#entry-form [name="start"]', "2350");
     await mini.fill('#entry-form [name="end"]', "23：55");
     await mini.fill('#entry-form [name="content"]', "精简模式快速录入");

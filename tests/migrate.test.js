@@ -30,6 +30,16 @@ for (const project of projects) {
   assert.deepEqual(children.map((node) => [node.kind, node.name]), [["task", "未分类"]]);
 }
 const assigned = result.nodes.find((node) => node.parentId === projects[0].id);
+const attributes = { priority: "high", deadline: "2026-12-20" };
+function normalizeTask(id, fields) {
+  return normalizeV2({ ...result, nodes: result.nodes.map((node) =>
+    node.id === id ? { ...node, ...fields } : node) }).nodes.find((node) => node.id === id);
+}
+assert.deepEqual(normalizeTask(assigned.id, attributes), { ...assigned, ...attributes });
+assert.deepEqual(normalizeTask(assigned.id, { priority: "urgent", deadline: "2026-2-20" }), assigned);
+assert.deepEqual(normalizeTask(assigned.id, { deadline: "2026-02-30" }), assigned);
+const fixed = result.nodes.find((node) => node.fixed);
+assert.deepEqual(normalizeTask(fixed.id, attributes), fixed);
 assert.equal(result.records.length, legacy.records.length);
 for (const [index, { type, workItemId, ...record }] of legacy.records.entries()) {
   assert.deepEqual(result.records[index], { ...record, taskId: index ? "task-temp" : assigned.id });

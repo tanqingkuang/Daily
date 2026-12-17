@@ -75,19 +75,17 @@
               </div>
 
               <div class="field-grid">
-                <label class="field">
-                  <span>日期</span>
-                  <input name="date" type="date" />
-                </label>
-
-                <label class="field">
+                <div class="field wide">
                   <span>工作项</span>
-                  <select name="taskId" id="work-item-select">
-                    <option value="">请选择工作项</option>
-                  </select>
-                </label>
+                  <div id="entry-task-picker"></div>
+                </div>
 
-                <div class="time-row wide">
+                <div class="time-row wide with-date">
+                  <label class="field">
+                    <span>日期</span>
+                    <input name="date" type="date" />
+                  </label>
+
                   <label class="field">
                     <span>开始时间</span>
                     <input name="start" type="text" inputmode="numeric" placeholder="9:00 或 09:00" value="09:30" />
@@ -166,6 +164,34 @@
               <div class="item-actions">
                 <button class="secondary-button" type="button" id="cancel-tree-edit">取消</button>
                 <button class="primary-button" type="submit">保存</button>
+              </div>
+            </form>
+          </dialog>
+          <dialog id="task-dialog" aria-labelledby="task-dialog-title">
+            <form method="dialog">
+              <h3 id="task-dialog-title">工作项设置</h3>
+              <div class="task-pills" role="group" aria-label="优先级">
+                <button type="button" data-priority="high" aria-pressed="false">高</button>
+                <button type="button" data-priority="medium" aria-pressed="false">中</button>
+                <button type="button" data-priority="low" aria-pressed="false">低</button>
+              </div>
+              <input name="name" aria-label="名称" required pattern=".*\S.*" autofocus />
+              <textarea name="description" aria-label="描述" placeholder="添加描述" rows="2"></textarea>
+              <div class="task-deadline-row">
+                <span id="task-deadline-label"><span aria-hidden="true">◷</span> 截止日期</span>
+                <div class="task-pills" role="group" aria-labelledby="task-deadline-label">
+                  <button type="button" data-date="today" aria-pressed="false">今天</button>
+                  <button type="button" data-date="tomorrow" aria-pressed="false">明天</button>
+                  <span class="task-date-picker">
+                    <button type="button" data-date="custom" aria-pressed="false">选择日期 ˅</button>
+                    <input type="date" name="deadline" aria-label="选择截止日期" tabindex="-1" />
+                  </span>
+                  <button type="button" data-date="" aria-pressed="true">没有日期</button>
+                </div>
+              </div>
+              <div class="item-actions">
+                <button class="secondary-button" type="button" id="cancel-task-edit">取消</button>
+                <button class="primary-button" value="save">保存</button>
               </div>
             </form>
           </dialog>

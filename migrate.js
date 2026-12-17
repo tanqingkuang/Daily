@@ -36,7 +36,19 @@ function validateV2(value) {
 
 function normalizeV2(value) {
   const { nodes, records, plans } = validateV2(value);
-  return { schemaVersion: 2, nodes, records, plans };
+  return { schemaVersion: 2, nodes: nodes.map((node) => {
+    const { priority, deadline, ...normalized } = node;
+    if (node.kind === "task" && !node.fixed) {
+      if (["high", "medium", "low"].includes(priority)) normalized.priority = priority;
+      if (typeof deadline === "string" && /^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
+        const timestamp = Date.parse(deadline);
+        if (Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === deadline) {
+          normalized.deadline = deadline;
+        }
+      }
+    }
+    return normalized;
+  }), records, plans };
 }
 
 function migrateV1ToV2(v1) {
