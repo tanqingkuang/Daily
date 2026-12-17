@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld("dailyWorkStorage", {
   loadState: () => ipcRenderer.invoke("state:load"),
   migrate: () => ipcRenderer.invoke("state:migrate"),
   cancelMigration: () => ipcRenderer.invoke("state:cancel-migration"),
-  saveState: (state) => ipcRenderer.invoke("state:save", state),
+  saveState: (changes) => ipcRenderer.invoke("state:save", changes),
   onReplacing: (callback) => {
     ipcRenderer.on("state:replacing", () => callback());
   },

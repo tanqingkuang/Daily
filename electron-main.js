@@ -366,7 +366,10 @@ ipcMain.handle("state:load", (event) => enqueueStorage(async () => {
       miniWindow?.webContents.send("window:refresh");
     }
   }
-  return loaded.migration ? { migration: loaded.migration } : loaded;
+  if (loaded.migration) return { migration: loaded.migration };
+  // 隐藏主窗口仅在后台预加载，切回完整模式时会重新读取并提示。
+  if (full && windowState.mode === "ball") return { ...loaded, deferCarryOver: true };
+  return loaded;
 }));
 ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
   if (event.sender !== fullWindow?.webContents || !approvedSource) throw new Error("请先确认升级");
@@ -401,10 +404,13 @@ ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
 ipcMain.handle("state:cancel-migration", (event) => {
   if (event.sender === fullWindow?.webContents && approvedSource) app.quit();
 });
-ipcMain.handle("state:save", (event, nextState) => enqueueStorage(async () => {
-  if (!fullStateReady || (await readState()).migration) throw new Error("请先完成数据升级");
+ipcMain.handle("state:save", (event, changes) => enqueueStorage(async () => {
+  if (!fullStateReady) throw new Error("请先完成数据升级");
+  // 两个窗口可能持有不同快照，规划变更不能覆盖小球刚保存的时间片。
+  const current = await readState();
+  if (current.migration) throw new Error("请先完成数据升级");
   // 只返回完成信号，避免每次录入都把完整历史再次复制到页面。
-  await writeState(nextState, () => {
+  await writeState({ ...current, ...changes }, () => {
     if (!event.sender.isDestroyed()) event.sender.send("state:replacing");
   });
 }));

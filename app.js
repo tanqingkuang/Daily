@@ -75,9 +75,9 @@ async function loadStateFromStorage() {
   return saved ? normalizeState(JSON.parse(saved)) : structuredClone(seedState);
 }
 
-async function writeState(payload) {
+async function writeState(payload, changes) {
   if (persistenceMode === "desktop") {
-    await window.dailyWorkStorage.saveState(payload);
+    await window.dailyWorkStorage.saveState(changes);
     setPersistenceStatus("已保存到 JSON", "desktop");
     return;
   }
@@ -138,7 +138,7 @@ async function saveChanges(changes) {
   }, 1000);
   try {
     const next = { ...state, ...changes };
-    await writeState(next);
+    await writeState(next, changes);
     state = next;
     return true;
   } catch {
@@ -1950,7 +1950,8 @@ async function refreshFromStorage() {
       storageNotice(isMini ? "请回到完整模式读取或升级数据。" : "未升级，应用将退出");
       return false;
     }
-    state = loaded;
+    const { deferCarryOver, ...data } = loaded;
+    state = data;
     if (!hasLoaded) quickRecord?.refresh(true);
     if (isMini) {
       refreshMini();
@@ -1971,7 +1972,7 @@ async function refreshFromStorage() {
     hasLoaded = true;
     loading = false;
     storageNotice();
-    if (!isMini) await carryOverPlan();
+    if (!isMini && !deferCarryOver) await carryOverPlan();
     return true;
   } catch (error) {
     setPersistenceStatus("读取失败");

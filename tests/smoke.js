@@ -871,6 +871,53 @@ async function main() {
     await singleApp.close();
   }
 
+  // 规划提示与小球录入交错时，确认和拒绝都必须保留已落盘的时间片。
+  for (const [autostart, accept] of [[true, true], [true, false], [false, true]]) {
+    fs.writeFileSync(windowStateFile, savedWindowState);
+    fs.writeFileSync(testDataFile, JSON.stringify({
+      schemaVersion: 2, records: [], plans: { "2000-01-01": ["carry"] },
+      nodes: [TEMP_TASK, { ...TEMP_TASK, id: "carry", name: "待继承", fixed: false }],
+    }));
+    const instance = await electron.launch({
+      ...launchOptions, args: autostart ? [...launchOptions.args, "--autostart"] : launchOptions.args,
+    });
+    try {
+      const windowFor = async (mini) => {
+        const predicate = (page) => page.url().includes("index.html") && page.url().includes("mode=mini") === mini;
+        return instance.windows().find(predicate) || instance.waitForEvent("window", { predicate, timeout: 10000 });
+      };
+      const full = await windowFor(false);
+      const reminder = full.locator("#message-dialog");
+      await full.waitForFunction(() => !loading);
+      if (autostart) {
+        assert(await reminder.isHidden());
+      } else {
+        await reminder.waitFor();
+        await instance.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
+      }
+      const mini = await windowFor(true);
+      await mini.waitForFunction(() => !loading);
+      await mini.evaluate(() => { clockTime = () => "15:30"; });
+      await mini.locator("#mini-ball").click();
+      const quick = mini.locator("#mini-quick-record");
+      await quick.locator('[name="start"]').fill("14:30");
+      await quick.locator('[name="content"]').fill("规划确认前的小球记录");
+      await quick.locator('[name="content"]').press("Enter");
+      await quick.getByText("已记录 14:30–15:30").waitFor();
+      const read = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));
+      const before = read().records;
+      assert.strictEqual(before.length, 1);
+      await mini.locator("#mini-full").click();
+      await reminder.getByRole("button", { name: accept ? "移到今天" : "不用了" }).click();
+      await full.waitForFunction(() => !saving && !loading && Object.hasOwn(state.plans, todayString()) && state.records.length === 1);
+      const after = read();
+      assert.deepStrictEqual(after.records, before);
+      assert.deepStrictEqual(after.plans[before[0].date], accept ? ["carry"] : []);
+    } finally {
+      await instance.close();
+    }
+  }
+
   const oldData = Buffer.from(JSON.stringify({
     schemaVersion: 1, workTypes: ["迁移方向"],
     workItems: [{ id: "legacy", name: "迁移项目", defaultType: "迁移方向" }],
