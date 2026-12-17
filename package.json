@@ -24,7 +24,8 @@
       "lucide-local.js",
       "electron-main.js",
       "preload.js",
-      "migrate.js"
+      "migrate.js",
+      "build/icon.ico"
     ],
     "mac": {
       "icon": "build/icon.icns",

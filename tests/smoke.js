@@ -854,6 +854,23 @@ async function main() {
   }
   assert.strictEqual(fs.readFileSync(windowStateFile, "utf8"), savedWindowState);
 
+  // 只允许一个实例：再次启动会立即退出，并把已有实例从小球调回主窗口。
+  const singleApp = await electron.launch(launchOptions);
+  try {
+    const singlePage = await singleApp.firstWindow();
+    await singlePage.waitForSelector(".app-shell:not([inert])");
+    await singleApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
+    await singleApp.waitForEvent("window");
+    const second = require("child_process").spawn(require("electron"), launchOptions.args,
+      { cwd: root, env: launchOptions.env, stdio: "ignore" });
+    assert.strictEqual(await new Promise((resolve) => second.on("exit", resolve)), 0);
+    await singlePage.waitForFunction(() => document.visibilityState === "visible", null, { timeout: 10000 });
+    assert.strictEqual(await singleApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().filter((window) => window.isVisible() && !window.isAlwaysOnTop()).length), 1);
+  } finally {
+    await singleApp.close();
+  }
+
   const oldData = Buffer.from(JSON.stringify({
     schemaVersion: 1, workTypes: ["迁移方向"],
     workItems: [{ id: "legacy", name: "迁移项目", defaultType: "迁移方向" }],

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, screen } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, screen, Tray } = require("electron");
 const { mkdirSync, readFileSync, writeFileSync } = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
@@ -264,7 +264,8 @@ function showBall(save = true) {
     skipTaskbar: true,
     resizable: false,
     show: false,
-    webPreferences,
+    // 透明小窗被系统节流（如 Windows 效率模式）后可能不再重绘而“消失”，关闭后台节流。
+    webPreferences: { ...webPreferences, backgroundThrottling: false },
   });
   miniWindow.setAlwaysOnTop(true, "floating");
   miniWindow.once("ready-to-show", () => miniWindow.showInactive());
@@ -451,7 +452,33 @@ function setApplicationMenu(loginOptions) {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// 只允许运行一个实例：再次启动时调出已有的主窗口，避免两个实例各自保存、互相覆盖。
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
+app.on("second-instance", () => {
+  if (fullWindow) showFull();
+});
+
+let tray;
+// Windows 托盘图标：小球找不到时也能从这里调出窗口或退出。
+function createTray() {
+  if (process.platform !== "win32") return;
+  tray = new Tray(path.join(__dirname, "build", "icon.ico"));
+  tray.setToolTip("每日工作记录");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "打开主窗口", click: () => showFull() },
+    { label: "显示小球", click: () => {
+      if (windowState.mode === "full") windowState.full = fullWindow.getNormalBounds();
+      showBall();
+    } },
+    { type: "separator" },
+    { label: "退出", click: () => app.quit() },
+  ]));
+  tray.on("click", () => showFull());
+}
+
 app.whenReady().then(() => {
+  if (!primaryInstance) return;
   windowState = readWindowState();
   const loginOptions = process.platform === "win32" ? {
     path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
@@ -461,6 +488,7 @@ app.whenReady().then(() => {
     (process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin);
   setApplicationMenu(loginOptions);
   createWindow(autostart);
+  createTray();
 });
 
 app.on("window-all-closed", () => {
