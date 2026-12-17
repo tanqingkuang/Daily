@@ -127,7 +127,7 @@ async function saveChanges(changes) {
   if (saving || loading) return false;
   saving = true;
   replacingFile = false;
-  const buttons = document.querySelectorAll(".entry-panel :is(input, textarea, select, button), #timeline-date, [data-action]");
+  const buttons = document.querySelectorAll(".entry-panel :is(input, textarea, select, button), .quick-record :is(input, button):enabled, #timeline-date, [data-action]");
   buttons.forEach((button) => { button.disabled = true; });
   setPersistenceStatus("正在保存...");
   const started = performance.now();
@@ -554,19 +554,18 @@ function renderWorkItemSelect(preferredId) {
   const chosen = preferredId ?? (entryTaskPicker.getValue() || latestRecord(state.records)?.taskId);
   entryTaskPicker.refresh();
   entryTaskPicker.setValue(chosen);
-  renderPlanChips();
+  renderPlanChips(document.querySelector("#entry-plan-chips"), entryTaskPicker.setValue);
 }
 
 // 新增时间片上方列出今日规划，点一下即填入三段选择框。
-function renderPlanChips() {
+function renderPlanChips(chips, choose) {
   const tasks = [getNode("task-temp"), ...(state.plans[todayString()] ?? []).map(getNode)]
     .filter((node) => node?.kind === "task" && !taskStatus(node));
-  const chips = document.querySelector("#entry-plan-chips");
   chips.innerHTML = tasks.map((node) =>
     `<button type="button" class="plan-chip" data-task-id="${escapeHtml(node.id)}" title="${escapeHtml(pathLabel(node.id))}">${escapeHtml(nodePath(node.id).map((entry) => entry.name).join("/"))}</button>`).join("");
   chips.onclick = (event) => {
     const id = event.target.closest(".plan-chip")?.dataset.taskId;
-    if (id) entryTaskPicker.setValue(id);
+    if (id) choose(id);
   };
 }
 
@@ -922,6 +921,145 @@ async function copyText(text, statusElement) {
   }
 }
 
+async function saveRecord({ recordId: id, date, taskId, content, note, start, end }, quick = false) {
+  const task = getNode(taskId);
+  const original = state.records.find((record) => record.id === id);
+  start = normalizeTime(start);
+  end = normalizeTime(end);
+  const error = !date ? "请选择记录日期。"
+    : task?.kind !== "task" || (taskStatus(task) && task.id !== original?.taskId) ? "请选择可用的工作项。"
+    : !quick && !content.trim() ? "请填写工作内容。"
+    : quick && !start ? "请填写有效的开始时间。"
+    : !start || !end ? "请填写有效的时间，例如 9:00、09:00 或 9:5。"
+    : quick && start >= end ? "开始时间需早于当前时间。"
+    : "";
+  if (error) {
+    await showMessage(error);
+    return null;
+  }
+
+  const record = {
+    id: id || nextId(date.replaceAll("-", ""), state.records),
+    date, taskId, content: content.trim(), note: note.trim(), start, end,
+  };
+  const records = id
+    ? state.records.map((entry) => entry.id === id ? record : entry)
+    : [...state.records, record];
+  return await saveChanges({ records }) ? record : null;
+}
+
+let quickRecord;
+
+function bindQuickRecord(form) {
+  form.classList.add("quick-record");
+  form.setAttribute("aria-label", "快速记录");
+  form.append(document.querySelector("#quick-record-template").content.cloneNode(true));
+  const content = form.elements.content;
+  const start = form.elements.start;
+  const toggle = form.querySelector("[data-quick-start]");
+  const duration = form.querySelector("[data-quick-duration]");
+  const status = form.querySelector("[data-quick-status]");
+  const chips = form.querySelector(".plan-chips");
+  start.id = `${form.id}-start`;
+  toggle.setAttribute("aria-controls", start.id);
+  const pickerContainer = form.querySelector(".quick-picker");
+  pickerContainer.id = `${form.id}-picker`;
+  const picker = createTaskPicker(pickerContainer);
+  let expanded = false;
+  let feedback;
+  let chipDate;
+
+  function choose(id) {
+    picker.setValue(id);
+  }
+
+  function updateTime(now = new Date()) {
+    const date = formatDate(now);
+    const last = latestRecord(state.records, date);
+    start.hidden = !(expanded || !last);
+    toggle.hidden = !last || !start.hidden;
+    toggle.textContent = last?.end ?? "";
+    toggle.setAttribute("aria-expanded", String(!start.hidden));
+    const from = start.hidden ? last.end : normalizeTime(start.value);
+    const end = clockTime(now);
+    const minutes = from ? minutesBetween(from, end) : null;
+    duration.textContent = minutes === null || minutes <= 0 ? "→ 现在" : `→ 现在 · 共 ${formatDetailedDuration(minutes)}`;
+    if (chipDate !== date) {
+      chipDate = date;
+      renderPlanChips(chips, choose);
+    }
+  }
+
+  function refresh(initial = false) {
+    picker.refresh();
+    if (initial) picker.setValue(latestRecord(state.records)?.taskId);
+    renderPlanChips(chips, choose);
+    updateTime();
+  }
+
+  toggle.addEventListener("click", () => {
+    expanded = start.hidden;
+    start.value = expanded ? toggle.textContent : "";
+    updateTime();
+    if (expanded) start.focus();
+  });
+  start.addEventListener("input", () => updateTime());
+  content.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    form.requestSubmit();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (saving || loading) return;
+    const now = new Date();
+    const date = formatDate(now);
+    updateTime(now);
+    const record = await saveRecord({
+      date, taskId: picker.getValue(), content: content.value, note: "",
+      start: start.hidden ? toggle.textContent : start.value, end: clockTime(now),
+    }, true);
+    if (!record) return;
+    content.value = "";
+    start.value = "";
+    expanded = false;
+    if (isMini) refreshMini();
+    else {
+      document.querySelector("#timeline-date").value = date;
+      refreshUi({ recordsOnly: true });
+    }
+    updateTime();
+    status.textContent = `已记录 ${record.start}–${record.end}`;
+    clearTimeout(feedback);
+    feedback = setTimeout(() => { status.textContent = ""; }, 3000);
+  });
+
+  function tick() {
+    updateTime();
+    setTimeout(tick, 60000 - Date.now() % 60000);
+  }
+  tick();
+  return {
+    choose, refresh,
+    hasDraft: () => Boolean(content.value || !start.hidden || form.querySelector('[aria-expanded="true"][role="combobox"]')),
+  };
+}
+
+// 聚焦的时间输入框上滚轮加减：光标在冒号前调小时，否则调分钟。
+document.addEventListener("wheel", (event) => {
+  const input = event.target.closest?.('input[name="start"], input[name="end"]');
+  if (!input || input !== document.activeElement) return;
+  event.preventDefault();
+  const [h, m] = (normalizeTime(input.value) || clockTime(new Date())).split(":").map(Number);
+  const colon = input.value.indexOf(":");
+  const hourPart = colon >= 0 && (input.selectionStart ?? 99) <= colon;
+  const total = (h * 60 + m + Math.sign(-event.deltaY) * (hourPart ? 60 : 1) + 1440) % 1440;
+  input.value = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  input.setSelectionRange(hourPart ? 0 : 3, hourPart ? 2 : 5);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}, { passive: false });
+
 function bindEntryForm() {
   document.querySelector("#cancel-entry-edit").addEventListener("click", () => resetEntryForm());
 
@@ -931,50 +1069,8 @@ function bindEntryForm() {
     const form = event.currentTarget;
     const formData = new FormData(form);
     const id = formData.get("recordId");
-    if (!formData.get("date")) {
-      await showMessage("请选择记录日期。");
-      return;
-    }
-    const task = getNode(formData.get("taskId"));
-    const original = state.records.find((record) => record.id === id);
-    if (task?.kind !== "task" || (taskStatus(task) && task.id !== original?.taskId)) {
-      await showMessage("请选择可用的工作项。");
-      return;
-    }
-    if (!formData.get("content").trim()) {
-      await showMessage("请填写工作内容。");
-      return;
-    }
-    const startTime = normalizeTime(formData.get("start"));
-    const endTime = normalizeTime(formData.get("end"));
-    if (!startTime || !endTime) {
-      await showMessage("请填写有效的时间，例如 9:00、09:00 或 9:5。");
-      return;
-    }
-    if (isMini && (formData.get("date") !== todayString() || startTime >= endTime)) {
-      await showMessage("请填写今天的有效时段，结束时间需晚于开始时间。");
-      return;
-    }
-    const nextRecord = {
-      id: id || nextId(formData.get("date").replaceAll("-", ""), state.records),
-      date: formData.get("date"),
-      taskId: formData.get("taskId"),
-      content: formData.get("content").trim(),
-      note: formData.get("note").trim(),
-      start: startTime,
-      end: endTime,
-    };
-
-    const records = id
-      ? state.records.map((record) => (record.id === id ? nextRecord : record))
-      : [...state.records, nextRecord];
-    if (!(await saveChanges({ records }))) return;
-    if (isMini) {
-      miniBaseline = undefined;
-      form.querySelector("details").open = false;
-      refreshMini();
-      return;
-    }
+    const nextRecord = await saveRecord(Object.fromEntries(formData));
+    if (!nextRecord) return;
     document.querySelector("#timeline-date").value = nextRecord.date;
     // 新增成功后，把结束时间同步为下一条的开始时间，下次只需改结束时间
     resetEntryForm(id ? undefined : nextRecord.end);
@@ -1595,64 +1691,26 @@ function ballElapsed(records, now = new Date()) {
   return minutes >= 0 ? `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}` : "--";
 }
 
-let miniBaseline;
-function miniFormValues() {
-  return JSON.stringify([...new FormData(document.querySelector("#entry-form"))]);
-}
-
-function miniHasDraft() {
-  return miniBaseline !== undefined && miniBaseline !== miniFormValues();
-}
-
 function refreshMini() {
   const now = new Date();
   const date = formatDate(now);
   const records = state.records.filter((record) => record.date === date);
-  const lastToday = latestRecord(records, date);
   const last = latestRecord(state.records);
-  const form = document.querySelector("#entry-form");
-  const draft = miniHasDraft() ? JSON.parse(miniFormValues()) : null;
-  const recent = document.querySelector("#mini-recent");
-  recent.disabled = !last;
-  recent.dataset.recordId = last?.id ?? "";
-  recent.textContent = last
-    ? `${last.date === date ? "" : last.date + " "}${last.start}–${last.end} · ${pathLabel(last.taskId)}`
-    : "暂无记录";
   document.querySelector("#mini-summary").textContent =
-    `${formatLongDate(date)} · 今日已记 ${formatDetailedDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0))}`;
+    `${Number(date.slice(5, 7))}/${Number(date.slice(8))} 周${"日一二三四五六"[new Date(`${date}T00:00`).getDay()]} · 已记 ${formatDetailedDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0))}`;
   document.querySelector("#mini-ball").textContent = ballElapsed(state.records, now);
   document.querySelector("#timeline-date").value = date;
-  resetEntryForm(lastToday?.end);
-  renderWorkItemSelect(last?.taskId);
-  form.elements.end.value = clockTime(now);
-  miniBaseline = miniFormValues();
-  if (draft) {
-    for (const [name, value] of draft) {
-      if (name !== "taskId" && name !== "date") form.elements[name].value = value;
-    }
-    renderWorkItemSelect(new Map(draft).get("taskId"));
-  }
+  quickRecord.refresh();
 }
 
 function bindMini() {
   const ball = document.querySelector("#mini-ball");
   const panel = document.querySelector("#mini-panel");
-  const form = document.querySelector("#entry-form");
-  const recent = document.querySelector("#mini-recent");
-  const noteField = form.elements.note;
-  const note = noteField.closest("label");
-  const details = document.createElement("details");
-  details.className = "wide";
-  const summary = document.createElement("summary");
-  summary.textContent = "备注";
-  note.replaceWith(details);
-  note.querySelector("span").remove();
-  noteField.setAttribute("aria-label", "备注");
-  details.append(summary, note);
-  panel.append(form);
-  bindEntryForm();
+  const form = document.querySelector("#mini-quick-record");
+  quickRecord = bindQuickRecord(form);
 
   let hoverTimer;
+  let clickTimer;
   let pointer;
   let suppressHover = false;
   let menuOpen = false;
@@ -1708,6 +1766,11 @@ function bindMini() {
   function finishPointer(event) {
     if (event.pointerId !== pointer?.id) return;
     suppressHover = pointer.moved;
+    // 单击（未拖动）稍等片刻再展开，给双击回完整模式留出判断时间。
+    if (!pointer.moved && event.type === "pointerup") {
+      clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => setExpanded(true), 250);
+    }
     dailyWindow.move(pointer.moved ? "end" : "cancel");
     pointer = undefined;
     scheduleHover(500);
@@ -1715,6 +1778,7 @@ function bindMini() {
   ball.addEventListener("pointerup", finishPointer);
   ball.addEventListener("lostpointercapture", finishPointer);
   ball.addEventListener("dblclick", () => {
+    clearTimeout(clickTimer);
     if (!suppressHover) returnFull();
   });
   ball.addEventListener("contextmenu", async (event) => {
@@ -1731,18 +1795,22 @@ function bindMini() {
   // 不依赖 DOM 的 pointerleave：窗口展开后若光标没在新区域里移动过，离开时收不到该事件。
   dailyWindow.onCursorLeft(() => {
     if (!panel.hidden && !form.querySelector("input:focus, select:focus, textarea:focus") &&
-        !document.querySelector("#message-dialog").open && !saving && !miniHasDraft()) setExpanded(false);
+        !document.querySelector("#message-dialog").open && !saving && !quickRecord.hasDraft()) setExpanded(false);
   });
   document.querySelector("#mini-full").addEventListener("click", () => returnFull());
-  recent.addEventListener("click", () => returnFull(recent.dataset.recordId));
   panel.addEventListener("keydown", (event) => {
-    if (event.ctrlKey && event.key === "Enter" && !event.isComposing) {
+    if (!event.defaultPrevented && event.ctrlKey && event.key === "Enter" &&
+        !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       form.requestSubmit();
     }
   });
+  let summaryDate = todayString();
   function updateBallClock() {
-    if (!panel.hidden && !saving && !loading && form.elements.date.value !== todayString()) refreshMini();
+    if (!panel.hidden && !saving && !loading && summaryDate !== todayString()) {
+      summaryDate = todayString();
+      refreshMini();
+    }
     document.querySelector("#mini-ball").textContent = ballElapsed(state.records);
     setTimeout(updateBallClock, 60000 - Date.now() % 60000);
   }
@@ -1758,7 +1826,7 @@ async function refreshFromStorage() {
   const shell = document.querySelector(".app-shell");
   loading = true;
   shell.inert = true;
-  if (isMini) document.querySelector("#entry-form").inert = true;
+  if (isMini) document.querySelector("#mini-quick-record").inert = true;
   storageNotice("正在读取工作记录…");
   try {
     const loaded = await loadStateFromStorage();
@@ -1767,9 +1835,10 @@ async function refreshFromStorage() {
       return false;
     }
     state = loaded;
+    if (!hasLoaded) quickRecord?.refresh(true);
     if (isMini) {
       refreshMini();
-      document.querySelector("#entry-form").inert = false;
+      document.querySelector("#mini-quick-record").inert = false;
     } else {
       if (pendingRecordId) {
         document.querySelector("#timeline-date").value =

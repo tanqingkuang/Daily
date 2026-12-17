@@ -171,6 +171,7 @@
             </section>
             <section class="plan-card" id="plan-target" aria-labelledby="plan-heading">
               <h2 id="plan-heading">今日规划</h2>
+              
               <form class="plan-create" data-join-plan>
                 <input name="name" aria-label="新建并加入今日规划" placeholder="+ 新建并加入今日规划" required />
               </form>
@@ -324,8 +325,22 @@
         <span id="mini-summary"></span>
         <button class="secondary-button" id="mini-full" type="button">⤢ 完整模式</button>
       </header>
-      <button id="mini-recent" type="button"></button>
+
+      <form id="mini-quick-record"></form>
     </section>
+
+    <template id="quick-record-template">
+      <input name="content" type="text" aria-label="备注" placeholder="这段时间做了什么（可留空）">
+      <div class="plan-chips" aria-label="今日规划快捷选择"></div>
+      <div class="quick-picker"></div>
+      <div class="quick-time">
+        <button type="button" class="text-button" data-quick-start title="开始时间，点击修改" hidden></button>
+        <input name="start" type="text" inputmode="numeric" placeholder="9:00" aria-label="开始时间" hidden>
+        <span data-quick-duration></span>
+        <button type="submit" class="primary-button">记录</button>
+        <span data-quick-status role="status"></span>
+      </div>
+    </template>
 
     <dialog id="message-dialog" aria-labelledby="message-text">
       <p id="message-text"></p>

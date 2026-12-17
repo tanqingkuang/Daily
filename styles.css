@@ -1170,20 +1170,6 @@ body.mini-mode {
   min-height: 30px;
 }
 
-#mini-recent {
-  width: 100%;
-  margin: 8px 0;
-  padding: 7px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-soft);
-  color: var(--text);
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 #mini-panel #entry-form {
   padding: 0;
   border: 0;
@@ -1270,7 +1256,7 @@ body.mini-mode {
 .tree-archive, .tree-completed, .tree-done { color: #64748b; }
 .tree-archive .tree-row, .tree-completed .tree-row { padding-block: 2px; font-size: 12px; }
 .tree-archive > summary, .tree-completed > summary { padding: 4px 8px; cursor: pointer; }
-.tree-completed > summary { font-size: 12px; }
+.tree-archive > summary, .tree-completed > summary { font-size: 12px; font-weight: 400; color: #94a3b8; }
 .tree-done { text-decoration: line-through; color: #64748b; }
 #tree-dialog { border: 1px solid #dbe2ea; border-radius: 12px; width: min(420px, 90vw); }
 #tree-dialog label[hidden] { display: none; }
@@ -1369,3 +1355,53 @@ body.mini-mode {
 .plan-group > summary { margin: 10px 0 4px; color: #64748b; font-size: 12px; font-weight: 600; cursor: pointer; }
 .plan-group > summary small { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: #eef2f6; font-weight: 400; }
 .plan-row[draggable="true"] { cursor: grab; }
+
+.quick-record {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.quick-record input:not([type="hidden"]) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+}
+
+.quick-record .quick-picker input[role="combobox"] {
+  grid-area: 1 / 1 / 2 / 3;
+  padding-right: 23px;
+  border-color: transparent;
+  background: transparent;
+  text-overflow: ellipsis;
+}
+
+.quick-record .task-picker [role="listbox"]:not([hidden]) {
+  min-width: 0;
+}
+
+#mini-quick-record .plan-chips {
+  display: flex;
+}
+
+.quick-time {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quick-time input[name="start"],
+#mini-quick-record input[name="start"] {
+  width: auto;
+}
+
+.quick-time [data-quick-status] {
+  color: #166534;
+}
+
+

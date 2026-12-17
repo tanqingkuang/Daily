@@ -622,22 +622,37 @@ async function main() {
     }), ["0:40", "--", "--"]);
     assert.strictEqual(JSON.parse(fs.readFileSync(windowStateFile, "utf8")).mode, "ball");
 
-    await mini.evaluate(() => expandMini(true));
-    await selectPickerTask(mini, "review", "meeting", "work-smoke-002");
-    await mini.fill('#entry-form [name="start"]', "2350");
-    await mini.fill('#entry-form [name="end"]', "23：55");
-    await mini.fill('#entry-form [name="content"]', "精简模式快速录入");
-    await mini.locator('#entry-form [name="content"]').press("Control+Enter");
-    await mini.waitForFunction(() => !document.querySelector('#entry-form [name="content"]').value);
+    // 单击小球展开精简界面。
+    await mini.locator("#mini-ball").click();
+    await mini.locator("#mini-panel").waitFor();
+    await mini.evaluate(() => { clockTime = () => "23:55"; });
+    const miniQuick = mini.locator("#mini-quick-record");
+    await miniQuick.waitFor();
+    await miniQuick.locator('[data-task-id="task-temp"]').click();
+    await miniQuick.locator('[data-quick-start]').click();
+    // 时间框滚轮：光标在小时段调小时，在分钟段调分钟。
+    const miniStart = miniQuick.locator('[name="start"]');
+    await miniStart.fill("23:48");
+    await miniStart.evaluate((input) => input.setSelectionRange(4, 4));
+    await miniStart.hover();
+    await mini.mouse.wheel(0, -100);
+    await mini.mouse.wheel(0, -100);
+    assert.strictEqual(await miniStart.inputValue(), "23:50");
+    await miniStart.evaluate((input) => input.setSelectionRange(1, 1));
+    await mini.mouse.wheel(0, 100);
+    assert.strictEqual(await miniStart.inputValue(), "22:50");
+    await miniStart.fill("23:50");
+    await miniQuick.locator('[name="content"]').fill("精简模式快速录入");
+    await miniQuick.locator('[name="content"]').press("Enter");
+    await miniQuick.locator('[data-quick-status]').getByText("已记录 23:50–23:55").waitFor();
     const updated = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
     assert.strictEqual(updated.records.length, 12);
     assert.strictEqual(updated.records.at(-1).content, "精简模式快速录入");
     assert.strictEqual(updated.records.at(-1).end, "23:55");
 
-    await mini.locator("#mini-recent").click();
-    await page.waitForFunction(() => !document.querySelector(".app-shell").inert &&
-      document.querySelector('#entry-form [name="content"]').value === "精简模式快速录入");
-    assert.strictEqual(await page.locator("#entry-title").textContent(), "编辑时间片");
+    assert.strictEqual(await mini.locator("#mini-recent").count(), 0);
+    await mini.locator("#mini-full").click();
+    await page.waitForFunction(() => !document.querySelector(".app-shell").inert);
     assert.strictEqual(JSON.parse(fs.readFileSync(windowStateFile, "utf8")).mode, "full");
     const task = (id, parentId, order, fields = {}) =>
       ({ id, kind: "task", name: id, parentId, order, createdAt, ...fields });
