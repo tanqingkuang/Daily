@@ -1,12 +1,9 @@
 const STORAGE_KEY = "daily-work-tracker-state-v4";
 const TYPE_COLORS = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#dc2626", "#0891b2"];
-
-const seedState = {
-  schemaVersion: 1,
-  workTypes: [],
-  workItems: [],
-  records: [],
-};
+const seedState = { schemaVersion: 2, nodes: [{
+  id: "task-temp", kind: "task", parentId: null, name: "临时工作", fixed: true,
+  order: 0, createdAt: "1970-01-01T00:00:00.000Z",
+}], records: [], plans: {} };
 
 let state = structuredClone(seedState);
 let activeStatsRange = "day";
@@ -22,28 +19,10 @@ function storageNotice(message, retry = false) {
   document.querySelector("#retry-load").hidden = !retry;
 }
 
-function loadState() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (!saved) return structuredClone(seedState);
-    const parsed = JSON.parse(saved);
-    return {
-      workTypes: Array.isArray(parsed.workTypes) ? parsed.workTypes : structuredClone(seedState.workTypes),
-      workItems: Array.isArray(parsed.workItems) ? parsed.workItems : structuredClone(seedState.workItems),
-      records: Array.isArray(parsed.records) ? parsed.records : structuredClone(seedState.records),
-    };
-  } catch {
-    return structuredClone(seedState);
-  }
-}
-
 function normalizeState(value) {
-  return {
-    schemaVersion: 1,
-    workTypes: Array.isArray(value?.workTypes) ? value.workTypes : [],
-    workItems: Array.isArray(value?.workItems) ? value.workItems : [],
-    records: Array.isArray(value?.records) ? value.records : [],
-  };
+  if (value?.schemaVersion > 2) throw new Error("数据文件来自更新的版本");
+  if (value?.schemaVersion !== 2) throw new Error("请在桌面应用中升级旧版数据");
+  return value;
 }
 
 function setPersistenceStatus(message, mode = persistenceMode) {
@@ -64,6 +43,16 @@ async function loadStateFromStorage() {
     persistenceMode = "desktop";
     const loaded = await window.dailyWorkStorage.loadState();
     setPersistenceStatus("桌面应用自动保存");
+    if (isMini && (loaded.waitingForFull || loaded.migration)) return null;
+    if (loaded.migration) {
+      const [types, projects, records] = loaded.migration;
+      if (!(await showMessage(`检测到旧版数据（${types} 个类型、${projects} 个关联工作、${records} 条记录），需要升级为新格式。会先自动备份原文件为 daily-data.v1-backup-YYYYMMDD-HHmmss.json。是否继续？`, true))) {
+        await showMessage("未升级，应用将退出");
+        await window.dailyWorkStorage.cancelMigration();
+        return null;
+      }
+      return window.dailyWorkStorage.migrate();
+    }
     return normalizeState(loaded);
   }
 
@@ -75,14 +64,15 @@ async function loadStateFromStorage() {
         setPersistenceStatus("自动保存到 JSON", "server");
         return normalizeState(await response.json());
       }
-    } catch {
-      persistenceMode = "browser";
+    } catch (error) {
+      if (persistenceMode === "server") throw error;
     }
   }
 
   persistenceMode = "browser";
   setPersistenceStatus("浏览器本地保存", "browser");
-  return normalizeState(loadState());
+  const saved = localStorage.getItem(STORAGE_KEY);
+  return saved ? normalizeState(JSON.parse(saved)) : structuredClone(seedState);
 }
 
 async function writeState(payload) {
@@ -123,6 +113,7 @@ function showMessage(message, needsConfirmation = false) {
 const dailyWindow = window.dailyWorkWindow;
 const isMini = Boolean(dailyWindow && new URLSearchParams(location.search).get("mode") === "mini");
 let loading = true;
+let hasLoaded = false;
 let saving = false;
 let replacingFile = false;
 window.dailyWorkStorage?.onReplacing(() => {
@@ -232,8 +223,8 @@ function recordsInRange(range = getRange(activeStatsRange)) {
   return state.records.filter((record) => record.date >= range.start && record.date <= range.end);
 }
 
-function getWorkItem(id) {
-  return state.workItems.find((item) => item.id === id);
+function getNode(id) {
+  return state.nodes.find((item) => item.id === id);
 }
 
 function normalizeTime(value) {
@@ -282,10 +273,9 @@ function formatDuration(start, end) {
 }
 
 function formatReportDuration(minutes) {
-  if (minutes < 60) return `${minutes}min`;
-  const hours = minutes / 60;
-  if (Number.isInteger(hours)) return `${hours}h`;
-  return `${hours.toFixed(1)}h`;
+  // 统一格式：不满 1 小时写「45m」，否则保留一位小数，如「4.0h」。
+  if (minutes < 60) return `${minutes}m`;
+  return `${(minutes / 60).toFixed(1)}h`;
 }
 
 function formatDetailedDuration(minutes) {
@@ -309,133 +299,93 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
-function getWorkItemsForType(type) {
-  return state.workItems.filter((item) => item.defaultType === type);
+function nodePath(taskId) {
+  const task = getNode(taskId);
+  const project = getNode(task?.parentId);
+  return project ? [getNode(project.parentId), project, task] : [task];
+}
+
+function pathLabel(taskId) {
+  const path = nodePath(taskId);
+  return [...(path.length === 1 ? ["未整理"] : []), ...path.map((node) => node.name)].join(" / ");
+}
+
+function taskStatus(task) {
+  if (nodePath(task.id).some((node) => node.archived)) return "（已归档）";
+  return task.done ? "（已完成）" : "";
 }
 
 function renderWorkItemSelect(preferredId) {
-  const select = document.querySelector("#work-item-select");
   const form = document.querySelector("#entry-form");
-  const selectedType = form.elements.type.value;
-  const record = state.records.find((item) => item.id === form.elements.recordId.value);
-  const archivedItem = record?.type === selectedType ? getWorkItem(record.workItemId) : undefined;
-  const workItems = getWorkItemsForType(selectedType).filter((item) => item.archived !== true);
-  if (archivedItem?.archived === true) workItems.push(archivedItem);
-  const currentValue = preferredId ?? select.value;
-
-  if (!selectedType) {
-    select.innerHTML = `<option value="">请先新建工作类型</option>`;
-    return;
+  const select = form.elements.taskId;
+  const editTaskId = state.records.find((record) => record.id === form.elements.recordId.value)?.taskId;
+  const groups = new Map();
+  for (const task of state.nodes) {
+    if (task.kind !== "task") continue;
+    const status = taskStatus(task);
+    if (status && task.id !== editTaskId) continue;
+    const path = nodePath(task.id);
+    const key = task.parentId;
+    if (!groups.has(key)) groups.set(key, { label: path.length === 1 ? "未整理" :
+      path.slice(0, 2).map((node) => node.name).join(" / "), options: [] });
+    groups.get(key).options.push(`<option value="${escapeHtml(task.id)}">${escapeHtml(task.name + status)}</option>`);
   }
-
-  if (workItems.length === 0) {
-    select.innerHTML = `<option value="">该类型下暂无关联工作</option>`;
-    return;
-  }
-
-  select.innerHTML = workItems.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}${item.archived === true ? "（已归档）" : ""}</option>`).join("");
-  select.value = workItems.some((item) => item.id === currentValue) ? currentValue : workItems[0].id;
+  const chosen = preferredId ?? (select.value || latestRecord(state.records)?.taskId);
+  select.innerHTML = [...groups.values()].map(({ label, options }) =>
+    `<optgroup label="${escapeHtml(label)}">${options.join("")}</optgroup>`).join("");
+  select.value = [...select.options].some((option) => option.value === chosen) ? chosen : "task-temp";
 }
 
-function renderTypeSelects() {
-  const entryType = document.querySelector('#entry-form select[name="type"]').value;
-  const workItemType = document.querySelector("#work-item-type-select").value;
-  const options = state.workTypes.map((type) => `<option>${escapeHtml(type)}</option>`).join("");
-  document.querySelector('#entry-form select[name="type"]').innerHTML = options;
-  document.querySelector("#work-item-type-select").innerHTML = options;
-  if (state.workTypes.includes(entryType)) {
-    document.querySelector('#entry-form select[name="type"]').value = entryType;
-  }
-  if (state.workTypes.includes(workItemType)) {
-    document.querySelector("#work-item-type-select").value = workItemType;
-  }
-}
+const toggledNodes = new Set();
+const openArchives = new Set();
+const FLOATING = "floating";
+const ROOT = "root";
 
-function renderWorkTypes() {
-  document.querySelector("#work-type-count").textContent = `${state.workTypes.length} 项`;
+function nodeChildren(kind, parentId) {
+  return state.nodes.filter((node) => node.kind === kind && node.parentId === parentId)
+    .sort((a, b) => a.order - b.order);
 }
 
 function renderWorkItems() {
-  const map = document.querySelector("#work-map");
-  const archivedCount = state.workItems.filter((item) => item.archived === true).length;
-  document.querySelector("#work-item-count").textContent = `${state.workItems.length - archivedCount} 项进行中 · ${archivedCount} 项已归档`;
-  if (state.workTypes.length === 0) {
-    map.innerHTML = `<div class="empty-state">还没有工作类型。先在上方新建一个类型。</div>`;
-    return;
+  document.querySelector("#tree-menu").hidden = true;
+  const totals = new Map();
+  let floatingMinutes = 0;
+  for (const record of state.records) {
+    const path = nodePath(record.taskId);
+    const minutes = recordMinutes(record);
+    if (path.length === 1) floatingMinutes += minutes;
+    for (const node of path) totals.set(node.id, (totals.get(node.id) ?? 0) + minutes);
   }
-
-  const typeCounts = new Map();
-  const itemCounts = new Map();
-  for (const { type, workItemId } of state.records) {
-    typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
-    itemCounts.set(workItemId, (itemCounts.get(workItemId) ?? 0) + 1);
+  function branch(nodes, group) {
+    const archived = nodes.filter((node) => node.archived);
+    return nodes.filter((node) => !node.archived).map(row).join("") + (archived.length ?
+      `<details class="tree-archive" data-archive="${escapeHtml(group)}" ${openArchives.has(group) ? "open" : ""}>
+        <summary>已归档（${archived.length}）</summary>${archived.map(row).join("")}
+      </details>` : "");
   }
-  map.innerHTML = state.workTypes
-    .map((type) => {
-      const typeItems = getWorkItemsForType(type);
-      const archivedItems = typeItems.filter((item) => item.archived === true);
-      const typeCount = typeCounts.get(type) ?? 0;
-      const itemsHtml =
-        typeItems.length > 0
-          ? typeItems
-              .filter((item) => item.archived !== true)
-              .map((item) => {
-                const count = itemCounts.get(item.id) ?? 0;
-                return `
-                  <article class="work-map-item">
-                    <div class="work-map-title-row">
-                      <div>
-                        <strong>${escapeHtml(item.name)}</strong>
-                        <span>${count} 条记录</span>
-                      </div>
-                      <div class="item-actions inline-actions">
-                        <button class="text-button" type="button" data-action="edit-work-item" data-id="${escapeHtml(item.id)}">编辑</button>
-                        <button class="text-button" type="button" data-action="toggle-work-item-archive" data-id="${escapeHtml(item.id)}">归档</button>
-                        <button class="text-button danger" type="button" data-action="delete-work-item" data-id="${escapeHtml(item.id)}">删除</button>
-                      </div>
-                    </div>
-                    <p>${escapeHtml(item.description || "暂无说明")}</p>
-                  </article>
-                `;
-              })
-              .join("")
-          : `<div class="empty-state compact-empty">这个类型下还没有关联工作。</div>`;
-      return `
-        <article class="work-map-row">
-          <div class="work-map-type">
-            <div class="work-map-title-row">
-              <div>
-                <strong>${escapeHtml(type)}</strong>
-                <span>${typeItems.length} 个工作项 / ${typeCount} 条记录</span>
-              </div>
-              <div class="item-actions inline-actions">
-                <button class="text-button" type="button" data-action="edit-work-type" data-id="${escapeHtml(type)}">编辑</button>
-                <button class="text-button danger" type="button" data-action="delete-work-type" data-id="${escapeHtml(type)}">删除</button>
-              </div>
-            </div>
-          </div>
-          <div class="work-map-items">
-            ${itemsHtml}
-            ${archivedItems.length ? `
-              <details class="work-map-archived">
-                <summary>已归档（${archivedItems.length}）</summary>
-                ${archivedItems.map((item) => `
-                  <div class="work-map-title-row">
-                    <div>${escapeHtml(item.name)}</div>
-                    <div class="item-actions inline-actions">
-                      <button class="text-button" type="button" data-action="toggle-work-item-archive" data-id="${escapeHtml(item.id)}">激活</button>
-                      <button class="text-button" type="button" data-action="edit-work-item" data-id="${escapeHtml(item.id)}">编辑</button>
-                      <button class="text-button danger" type="button" data-action="delete-work-item" data-id="${escapeHtml(item.id)}">删除</button>
-                    </div>
-                  </div>
-                `).join("")}
-              </details>
-            ` : ""}
-          </div>
-        </article>
-      `;
-    })
-    .join("");
+  function row(node) {
+    const { id, kind } = node;
+    const childKind = kind === "direction" ? "project" : "task";
+    const expandable = kind !== "task";
+    const open = toggledNodes.has(id) === (kind === "project");
+    return `<div class="tree-node">
+      <div class="tree-row" data-node="${escapeHtml(id)}" draggable="${kind !== "direction" && !node.fixed}">
+        ${expandable ? `<button type="button" class="text-button tree-toggle" aria-expanded="${open}" aria-label="${open ? "折叠" : "展开"}" data-action="tree-toggle" data-id="${escapeHtml(id)}">${open ? "▾" : "▸"}</button>` : ""}
+        <span class="tree-name${node.done ? " tree-done" : ""}" title="${escapeHtml(node.description ?? "")}">${escapeHtml(node.name)}</span>
+        <span class="tree-duration">${formatReportDuration(totals.get(id) ?? 0)}</span>
+        ${expandable ? `<button type="button" class="text-button tree-add" data-action="tree-plus" data-id="${escapeHtml(id)}" aria-label="${kind === "direction" ? "新建项目" : "新建工作项"}" title="${kind === "direction" ? "新建项目" : "新建工作项"}">+</button>` : ""}
+      </div>
+      ${expandable && open ? `<div class="tree-children">${branch(nodeChildren(childKind, id), "node:" + id)}</div>` : ""}
+    </div>`;
+  }
+  const open = !toggledNodes.has(FLOATING);
+  document.querySelector("#work-map").innerHTML = branch(nodeChildren("direction", null), ROOT) + `
+    <div class="tree-row" data-floating>
+      <button class="text-button tree-toggle" aria-expanded="${open}" aria-label="${open ? "折叠未整理" : "展开未整理"}" data-action="tree-toggle-floating" type="button">${open ? "▾" : "▸"}</button>
+      <span>未整理</span><span class="tree-duration">${formatReportDuration(floatingMinutes)}</span>
+      <button type="button" class="text-button tree-add" data-action="tree-plus" aria-label="新建浮动工作项" title="新建浮动工作项">+</button>
+    </div>
+    ${open ? `<div class="tree-children">${branch(nodeChildren("task", null), FLOATING)}</div>` : ""}`;
 }
 
 function renderTimeline() {
@@ -452,7 +402,6 @@ function renderTimeline() {
 
   list.innerHTML = dayRecords
     .map((record) => {
-      const workItem = getWorkItem(record.workItemId);
       const safeId = escapeHtml(record.id);
       return `
         <article class="timeline-item">
@@ -461,7 +410,7 @@ function renderTimeline() {
             <span>${formatDuration(record.start, record.end)}</span>
           </div>
           <div class="timeline-main">
-            <h4>${escapeHtml(workItem?.name ?? "未命名工作")}</h4>
+            <h4>${escapeHtml(pathLabel(record.taskId))}</h4>
             <p>${escapeHtml(record.content)}</p>
             ${record.note ? `<p class="note-line">${escapeHtml(record.note)}</p>` : ""}
             <div class="item-actions">
@@ -469,7 +418,6 @@ function renderTimeline() {
               <button class="text-button danger" type="button" data-action="delete-record" data-id="${safeId}">删除</button>
             </div>
           </div>
-          <span class="tag">${escapeHtml(record.type)}</span>
         </article>
       `;
     })
@@ -497,64 +445,53 @@ function renderMiniTimeline() {
 
   list.innerHTML = dayRecords
     .map((record) => {
-      const workItem = getWorkItem(record.workItemId);
       return `
         <div class="mini-timeline-item" title="${escapeHtml(record.content)}">
           <span class="mini-time">${escapeHtml(record.start)}-${escapeHtml(record.end)}</span>
-          <span class="mini-name">${escapeHtml(workItem?.name ?? "未命名工作")}</span>
-          <span class="mini-tag">${escapeHtml(record.type)}</span>
+          <span class="mini-name">${escapeHtml(pathLabel(record.taskId))}</span>
         </div>
       `;
     })
     .join("");
 }
 
-function getTypeStats(records) {
+function reportPath(taskId) {
+  const path = nodePath(taskId);
+  return path.length === 3 ? path : [
+    { id: null, name: "未整理" }, { id: null, name: "浮动工作项" }, ...path,
+  ];
+}
+
+function groupRecords(records) {
   const groups = new Map();
-  records.forEach((record) => {
-    groups.set(record.type, (groups.get(record.type) ?? 0) + recordMinutes(record));
-  });
-  return Array.from(groups.entries())
-    .map(([type, minutes], index) => ({
-      type,
-      minutes,
-      color: TYPE_COLORS[index % TYPE_COLORS.length],
-    }))
-    .sort((a, b) => b.minutes - a.minutes);
+  for (const record of records) {
+    let siblings = groups;
+    for (const node of reportPath(record.taskId)) {
+      if (!siblings.has(node.id)) siblings.set(node.id, { ...node, minutes: 0, children: new Map(), records: [] });
+      const group = siblings.get(node.id);
+      group.minutes += recordMinutes(record);
+      group.records.push(record);
+      siblings = group.children;
+    }
+  }
+  return groups;
+}
+
+function byMinutes(groups) {
+  return [...groups.values()].sort((a, b) => b.minutes - a.minutes);
+}
+
+function getTypeStats(records) {
+  return byMinutes(groupRecords(records)).map((group, index) => ({
+    type: group.name, minutes: group.minutes, color: TYPE_COLORS[index % TYPE_COLORS.length],
+  }));
 }
 
 function getFilteredStatsRecords(records) {
   return records.filter((record) => {
-    return !statsFilters.excludedTypes.has(record.type) && !statsFilters.excludedWorkItems.has(record.workItemId);
+    const [direction, project] = reportPath(record.taskId);
+    return !statsFilters.excludedTypes.has(direction.id) && !statsFilters.excludedWorkItems.has(project.id);
   });
-}
-
-function getStatsWorkGroups(records, selectedRecords) {
-  const selectedIds = new Set(selectedRecords.map((record) => record.id));
-  const groups = new Map();
-
-  records.forEach((record) => {
-    const workItem = getWorkItem(record.workItemId);
-    const group = groups.get(record.workItemId) ?? {
-      id: record.workItemId,
-      name: workItem?.name ?? "未命名工作",
-      type: workItem?.defaultType ?? record.type,
-      minutes: 0,
-      selectedMinutes: 0,
-      contents: [],
-      selectedContents: [],
-    };
-    const minutes = recordMinutes(record);
-    group.minutes += minutes;
-    group.contents.push(record.content);
-    if (selectedIds.has(record.id)) {
-      group.selectedMinutes += minutes;
-      group.selectedContents.push(record.content);
-    }
-    groups.set(record.workItemId, group);
-  });
-
-  return Array.from(groups.values()).sort((a, b) => b.selectedMinutes - a.selectedMinutes || b.minutes - a.minutes);
 }
 
 function updateSummary() {
@@ -564,7 +501,7 @@ function updateSummary() {
   const typeStats = getTypeStats(dayRecords);
 
   document.querySelector(".eyebrow").textContent = formatLongDate(today);
-  document.querySelector("#today-record-count").textContent = `${dayRecords.length} 条记录`;
+  document.querySelector("#today-record-count").textContent = `${dayRecords.length} 个时间片`;
   document.querySelector("#total-hours").textContent = formatReportDuration(totalMinutes);
   document.querySelector("#today-main-type").textContent = typeStats[0]?.type ?? "-";
   document.querySelector("#today-note-count").textContent = `${dayRecords.filter((record) => record.note).length} 项`;
@@ -583,128 +520,57 @@ function updateSummary() {
 
 function renderStats() {
   const range = getRange(activeStatsRange);
-  const rangeRecords = recordsInRange(range);
-  const selectedRecords = getFilteredStatsRecords(rangeRecords);
-  const totalMinutes = selectedRecords.reduce((sum, record) => sum + recordMinutes(record), 0);
-  const typeStats = getTypeStats(selectedRecords);
-  const typeStatsByName = new Map(typeStats.map((item) => [item.type, item]));
-  const visibleTypeStats = getTypeStats(rangeRecords).map((item) => {
-    const selectedItem = typeStatsByName.get(item.type);
-    return {
-      ...item,
-      selectedMinutes: selectedItem?.minutes ?? 0,
-      color: selectedItem?.color ?? item.color,
-      checked: !statsFilters.excludedTypes.has(item.type),
-    };
-  });
-  const bars = document.querySelector("#stats-type-bars");
+  const records = recordsInRange(range);
+  const selected = new Set(getFilteredStatsRecords(records));
+  const total = [...selected].reduce((sum, record) => sum + recordMinutes(record), 0);
   document.querySelector("#stats-type-title").textContent =
-    `类型占比（${range.start} 至 ${range.end}，${formatReportDuration(totalMinutes)}）`;
-
-  bars.innerHTML = visibleTypeStats.length
-    ? visibleTypeStats
-        .map((item) => {
-          const percent = totalMinutes === 0 ? 0 : (item.selectedMinutes / totalMinutes) * 100;
-          const safeType = escapeHtml(item.type);
-          return `
-            <label class="stats-filter-row ${item.checked ? "" : "inactive"}">
-              <span class="stats-filter-name">
-                <input type="checkbox" data-stats-filter="type" value="${safeType}" ${item.checked ? "checked" : ""} />
-                <span>${safeType}</span>
-              </span>
-              <b><i style="width: ${percent}%; background:${item.color}"></i></b>
-              <strong>${percent.toFixed(1)}%</strong>
-            </label>
-          `;
-        })
-        .join("")
-    : `<div class="empty-state compact">当前范围没有记录。</div>`;
-
-  const rows = getStatsWorkGroups(rangeRecords, selectedRecords);
-  document.querySelector("#stats-work-table").innerHTML = rows.length
-    ? rows
-        .map((row) => {
-          const checked = !statsFilters.excludedWorkItems.has(row.id) && !statsFilters.excludedTypes.has(row.type);
-          const safeId = escapeHtml(row.id);
-          const contents = row.selectedContents.length ? row.selectedContents : row.contents;
-          return `
-            <tr class="${checked ? "" : "inactive"}">
-              <td>
-                <label class="stats-table-check">
-                  <input type="checkbox" data-stats-filter="work-item" value="${safeId}" ${checked ? "checked" : ""} ${statsFilters.excludedTypes.has(row.type) ? "disabled" : ""} />
-                  <span>${escapeHtml(row.name)}</span>
-                </label>
-              </td>
-              <td>${formatReportDuration(checked ? row.selectedMinutes : row.minutes)}</td>
-              <td>${contents.map((content) => escapeHtml(content)).join("；")}</td>
-            </tr>
-          `;
-        })
-        .join("")
-    : `<tr><td colspan="3">当前范围没有记录。</td></tr>`;
-}
-
-function groupRecordsForReport(records) {
-  const typeGroups = new Map();
-
-  records.forEach((record) => {
-    const workItem = getWorkItem(record.workItemId);
-    const typeGroup = typeGroups.get(record.type) ?? {
-      type: record.type,
-      minutes: 0,
-      workItems: new Map(),
-    };
-    const workItemGroup = typeGroup.workItems.get(record.workItemId) ?? {
-      name: workItem?.name ?? "未命名工作",
-      minutes: 0,
-      records: [],
-    };
-
-    const minutes = recordMinutes(record);
-    workItemGroup.records.push(record);
-    workItemGroup.minutes += minutes;
-    typeGroup.minutes += minutes;
-    typeGroup.workItems.set(record.workItemId, workItemGroup);
-    typeGroups.set(record.type, typeGroup);
-  });
-
-  return Array.from(typeGroups.values())
-    .map((group) => ({
-      ...group,
-      workItems: Array.from(group.workItems.values()).sort((a, b) => b.minutes - a.minutes),
-    }))
-    .sort((a, b) => b.minutes - a.minutes);
+    `方向占比（${range.start} 至 ${range.end}，${formatReportDuration(total)}）`;
+  const groups = byMinutes(groupRecords(records));
+  const percent = (minutes) => `${(total ? minutes / total * 100 : 0).toFixed(1)}%`;
+  const includedMinutes = (group) => group.records.reduce((sum, record) =>
+    sum + (selected.has(record) ? recordMinutes(record) : 0), 0);
+  function filter(group, type, disabled = false) {
+    const set = type === "type" ? statsFilters.excludedTypes : statsFilters.excludedWorkItems;
+    return `<input type="checkbox" aria-label="${escapeHtml(group.name)}" data-stats-filter="${type}"
+      value="${escapeHtml(JSON.stringify(group.id))}" ${!disabled && !set.has(group.id) ? "checked" : ""} ${disabled ? "disabled" : ""} />`;
+  }
+  document.querySelector("#stats-type-bars").innerHTML = groups.map((group, index) => {
+    const share = percent(includedMinutes(group));
+    return `<label class="stats-filter-row ${statsFilters.excludedTypes.has(group.id) ? "inactive" : ""}"><span class="stats-filter-name">${filter(group, "type")}${escapeHtml(group.name)}</span>
+      <b><i style="width:${share};background:${TYPE_COLORS[index % TYPE_COLORS.length]}"></i></b><strong>${share}</strong></label>`;
+  }).join("") || "当前范围没有时间片。";
+  function row(group, depth, checkbox = "") {
+    const minutes = includedMinutes(group);
+    return `<tr><td style="padding-left:${12 + 20 * depth}px">${checkbox}${escapeHtml(group.name)}</td>
+      <td>${formatReportDuration(minutes)}</td><td>${percent(minutes)}</td><td>${depth === 2 ? group.records.filter((record) => selected.has(record)).map((record) => escapeHtml(record.content)).join("；") : ""}</td></tr>`;
+  }
+  document.querySelector("#stats-work-table").innerHTML = groups.map((direction) =>
+    row(direction, 0) + byMinutes(direction.children).map((project) =>
+      row(project, 1, filter(project, "project", statsFilters.excludedTypes.has(direction.id))) +
+      byMinutes(project.children).map((task) => row(task, 2)).join("")).join("")
+  ).join("") || '<tr><td colspan="4">当前范围没有时间片。</td></tr>';
 }
 
 function buildExportMarkdown() {
   const range = getRange(activeStatsRange);
-  const typeGroups = groupRecordsForReport(getFilteredStatsRecords(recordsInRange(range)));
-  const totalMinutes = typeGroups.reduce((sum, group) => sum + group.minutes, 0);
-  const lines = [
-    "# 工作统计汇报",
-    "",
-    `统计范围：${range.start} 至 ${range.end}`,
-    `总计：${formatReportDuration(totalMinutes)}`,
-    "",
-  ];
-
-  typeGroups.forEach((typeGroup) => {
-    const percent = totalMinutes === 0 ? 0 : (typeGroup.minutes / totalMinutes) * 100;
-    lines.push(`## ${typeGroup.type}——${formatReportDuration(typeGroup.minutes)}：${percent.toFixed(1)}%`);
-    lines.push("");
-
-    typeGroup.workItems.forEach((workItemGroup, workIndex) => {
-      lines.push(`${workIndex + 1}. ${workItemGroup.name}——${formatReportDuration(workItemGroup.minutes)}`);
-      workItemGroup.records
-        .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
-        .forEach((record, recordIndex) => {
-          const letter = String.fromCharCode(97 + recordIndex);
-          lines.push(`   ${letter}. ${record.content} —— ${formatReportDuration(recordMinutes(record))}`);
-        });
-      lines.push("");
-    });
-  });
-
+  const groups = byMinutes(groupRecords(getFilteredStatsRecords(recordsInRange(range))));
+  const total = groups.reduce((sum, group) => sum + group.minutes, 0);
+  const lines = ["# 工作统计汇报", "", `统计范围：${range.start} 至 ${range.end}`,
+    `总计：${formatReportDuration(total)}`, ""];
+  for (const direction of groups) {
+    const percent = total ? direction.minutes / total * 100 : 0;
+    lines.push(`## ${direction.name}——${formatReportDuration(direction.minutes)}：${percent.toFixed(1)}%`, "");
+    for (const project of byMinutes(direction.children)) {
+      lines.push(`### ${project.name}——${formatReportDuration(project.minutes)}`, "");
+      for (const task of byMinutes(project.children)) {
+        lines.push(`#### ${task.name}——${formatReportDuration(task.minutes)}`);
+        task.records.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
+          .forEach((record, index) => lines.push(
+            `   ${String.fromCharCode(97 + index)}. ${record.content} —— ${formatReportDuration(recordMinutes(record))}`));
+        lines.push("");
+      }
+    }
+  }
   return lines.join("\n").trim();
 }
 
@@ -725,11 +591,7 @@ function renderCurrentView() {
 }
 
 function refreshUi({ recordsOnly = false } = {}) {
-  if (!recordsOnly) {
-    renderTypeSelects();
-    renderWorkItemSelect();
-    renderWorkTypes();
-  }
+  if (!recordsOnly) renderWorkItemSelect();
   updateSummary();
   Object.keys(viewRenderers).forEach((name) => dirtyViews.add(name));
   renderCurrentView();
@@ -750,20 +612,18 @@ function resetEntryForm(defaultStart) {
   form.reset();
   form.elements.recordId.value = "";
   form.elements.date.value = document.querySelector("#timeline-date").value || todayString();
-  form.elements.type.value = state.workTypes[0] ?? "";
-  renderWorkItemSelect();
+  renderWorkItemSelect(latestRecord(state.records)?.taskId ?? "task-temp");
   form.elements.start.value = defaultStart || "09:30";
   form.elements.end.value = "10:45";
-  document.querySelector("#entry-title").textContent = "新增一条工作记录";
-  document.querySelector("#entry-submit-label").textContent = "加入今日记录";
+  document.querySelector("#entry-title").textContent = "新增时间片";
+  document.querySelector("#entry-submit-label").textContent = "保存时间片";
 }
 
 function fillForm(entry) {
   const form = document.querySelector("#entry-form");
   form.elements.date.value = entry.date ?? document.querySelector("#timeline-date").value;
-  form.elements.type.value = entry.type;
-  renderWorkItemSelect(entry.workItemId);
-  form.elements.workItemId.value = entry.workItemId;
+  renderWorkItemSelect(entry.taskId);
+  form.elements.taskId.value = entry.taskId;
   form.elements.content.value = entry.content;
   form.elements.note.value = entry.note;
   form.elements.start.value = entry.start;
@@ -775,83 +635,15 @@ function editRecord(id) {
   if (!record) return;
   document.querySelector("#entry-form").elements.recordId.value = id;
   fillForm(record);
-  document.querySelector("#entry-title").textContent = "编辑工作记录";
+  document.querySelector("#entry-title").textContent = "编辑时间片";
   document.querySelector("#entry-submit-label").textContent = "保存修改";
   switchView("record");
 }
 
 async function deleteRecord(id) {
-  if (!(await showMessage("确认删除这条工作记录？", true))) return;
+  if (!(await showMessage("确认删除这个时间片？", true))) return;
   if (!(await saveChanges({ records: state.records.filter((record) => record.id !== id) }))) return;
   refreshUi({ recordsOnly: true });
-}
-
-function resetWorkItemForm() {
-  const form = document.querySelector("#work-item-form");
-  form.reset();
-  form.elements.workItemId.value = "";
-  form.elements.name.value = "";
-  form.elements.description.value = "";
-  form.elements.defaultType.value = state.workTypes[0] ?? "";
-  document.querySelector("#work-item-title").textContent = "维护关联工作";
-  document.querySelector("#work-item-submit-label").textContent = "新建关联工作";
-}
-
-function editWorkItem(id) {
-  const item = getWorkItem(id);
-  if (!item) return;
-  const form = document.querySelector("#work-item-form");
-  form.elements.workItemId.value = item.id;
-  form.elements.name.value = item.name;
-  form.elements.defaultType.value = item.defaultType;
-  form.elements.description.value = item.description;
-  document.querySelector("#work-item-title").textContent = "编辑关联工作";
-  document.querySelector("#work-item-submit-label").textContent = "保存修改";
-}
-
-async function deleteWorkItem(id) {
-  const used = state.records.some((record) => record.workItemId === id);
-  if (used) {
-    await showMessage("这个关联工作已经被记录引用，不能直接删除。可以先编辑名称，或者删除相关记录后再删。");
-    return;
-  }
-  if (!(await showMessage("确认删除这个关联工作？", true))) return;
-  if (!(await saveChanges({ workItems: state.workItems.filter((item) => item.id !== id) }))) return;
-  refreshUi();
-}
-
-function resetWorkTypeForm() {
-  const form = document.querySelector("#work-type-form");
-  form.reset();
-  form.elements.oldType.value = "";
-  form.elements.typeName.value = "";
-  document.querySelector("#work-type-title").textContent = "维护工作类型";
-  document.querySelector("#work-type-submit-label").textContent = "新建工作类型";
-}
-
-function editWorkType(type) {
-  const form = document.querySelector("#work-type-form");
-  form.elements.oldType.value = type;
-  form.elements.typeName.value = type;
-  document.querySelector("#work-type-title").textContent = "编辑工作类型";
-  document.querySelector("#work-type-submit-label").textContent = "保存修改";
-}
-
-async function deleteWorkType(type) {
-  const usedByRecords = state.records.some((record) => record.type === type);
-  const usedByWorkItems = state.workItems.some((item) => item.defaultType === type);
-  if (usedByRecords || usedByWorkItems) {
-    await showMessage("这个工作类型已经被记录或关联工作引用，不能直接删除。可以先编辑名称，或调整相关数据后再删。");
-    return;
-  }
-  if (state.workTypes.length <= 1) {
-    await showMessage("至少需要保留一个工作类型。");
-    return;
-  }
-  if (!(await showMessage("确认删除这个工作类型？", true))) return;
-  if (!(await saveChanges({ workTypes: state.workTypes.filter((item) => item !== type) }))) return;
-  resetWorkTypeForm();
-  refreshUi();
 }
 
 function openExportModal() {
@@ -881,9 +673,6 @@ async function copyText(text, statusElement) {
 }
 
 function bindEntryForm() {
-  document.querySelector('#entry-form select[name="type"]').addEventListener("change", () => {
-    renderWorkItemSelect();
-  });
   document.querySelector("#cancel-entry-edit").addEventListener("click", () => resetEntryForm());
 
   document.querySelector("#entry-form").addEventListener("submit", async (event) => {
@@ -896,21 +685,10 @@ function bindEntryForm() {
       await showMessage("请选择记录日期。");
       return;
     }
-    if (!formData.get("type")) {
-      await showMessage("请先在“关联工作”页面新建一个工作类型。");
-      return;
-    }
-    if (!formData.get("workItemId")) {
-      await showMessage("请先在“关联工作”页面为当前工作类型新建一个关联工作。");
-      return;
-    }
-    const selectedWorkItem = getWorkItem(formData.get("workItemId"));
-    const originalRecord = state.records.find((record) => record.id === id);
-    const validWorkItem = selectedWorkItem?.archived === true
-      ? originalRecord?.workItemId === selectedWorkItem.id && originalRecord.type === formData.get("type")
-      : selectedWorkItem?.defaultType === formData.get("type");
-    if (!validWorkItem) {
-      await showMessage("请选择当前工作类型下的关联工作。");
+    const task = getNode(formData.get("taskId"));
+    const original = state.records.find((record) => record.id === id);
+    if (task?.kind !== "task" || (taskStatus(task) && task.id !== original?.taskId)) {
+      await showMessage("请选择可用的工作项。");
       return;
     }
     if (!formData.get("content").trim()) {
@@ -930,8 +708,7 @@ function bindEntryForm() {
     const nextRecord = {
       id: id || nextId(formData.get("date").replaceAll("-", ""), state.records),
       date: formData.get("date"),
-      type: formData.get("type"),
-      workItemId: formData.get("workItemId"),
+      taskId: formData.get("taskId"),
       content: formData.get("content").trim(),
       note: formData.get("note").trim(),
       start: startTime,
@@ -960,6 +737,258 @@ function bindEntryForm() {
 
 }
 
+function bindTree() {
+  const map = document.querySelector("#work-map");
+  const view = map.closest(".view");
+  const menu = document.querySelector("#tree-menu");
+  const dialog = document.querySelector("#tree-dialog");
+  const form = dialog.querySelector("form");
+  let draggedId;
+  let draft;
+
+  function edit(node, kind, parentId) {
+    draft = node ?? {
+      kind, parentId, id: nextId(kind, state.nodes), createdAt: new Date().toISOString(),
+      order: firstOrder(parentId),
+    };
+    dialog.querySelector("h3").textContent = node ? "编辑描述" :
+      { direction: "新建方向", project: "新建项目", task: "新建工作项" }[kind];
+    form.elements.name.closest("label").hidden = Boolean(node);
+    form.elements.name.disabled = Boolean(node);
+    form.elements.name.value = node?.name ?? "";
+    form.elements.description.value = node?.description ?? "";
+    form.elements.description.closest("label").hidden = draft.kind !== "project";
+    dialog.showModal();
+  }
+
+  async function saveNodes(nodes) {
+    if (await saveChanges({ nodes })) {
+      refreshUi();
+      return true;
+    }
+    return false;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = form.elements.name.disabled ? draft.name : form.elements.name.value.trim();
+    if (!name || saving || loading) return;
+    const updated = { ...draft, name };
+    if (draft.kind === "project") updated.description = form.elements.description.value.trim();
+    dialog.close();
+    await saveNodes(getNode(draft.id) ? state.nodes.map((node) => node.id === draft.id ? updated : node) :
+      [...state.nodes, updated]);
+  });
+  document.querySelector("#cancel-tree-edit").addEventListener("click", () => dialog.close());
+  document.querySelector("#add-direction").addEventListener("click", () => edit(null, "direction", null));
+
+  map.addEventListener("toggle", (event) => {
+    const key = event.target.dataset.archive;
+    if (!key || !event.target.isConnected) return;
+    if (event.target.open) openArchives.add(key);
+    else openArchives.delete(key);
+  }, true);
+
+  map.addEventListener("click", (event) => {
+    const button = event.target.closest(".tree-toggle");
+    if (!button || saving || loading) return;
+    const { action, id } = button.dataset;
+    const key = action === "tree-toggle" ? id : FLOATING;
+    if (!toggledNodes.delete(key)) toggledNodes.add(key);
+    renderWorkItems();
+    const replacement = [...map.querySelectorAll(".tree-toggle")].find((item) =>
+      item.dataset.action === action && item.dataset.id === id);
+    replacement?.focus();
+  });
+
+  function rename(name, node) {
+    if (!name || !node || node.fixed || saving || loading) return;
+    const input = document.createElement("input");
+    input.className = "tree-name-input";
+    input.setAttribute("aria-label", "名称");
+    input.value = node.name;
+    const row = name.closest(".tree-row");
+    const draggable = row.draggable;
+    row.draggable = false;
+    name.replaceWith(input);
+    let finished = false;
+    function finish(save) {
+      // 移除输入框时会触发 blur，用标记防止 Esc 取消后又被 blur 当成保存。
+      if (finished) return;
+      finished = true;
+      const value = input.value.trim();
+      row.draggable = draggable;
+      input.replaceWith(name);
+      if (save && value && value !== node.name && !saving && !loading) {
+        void saveNodes(state.nodes.map((entry) => entry.id === node.id ? { ...entry, name: value } : entry));
+      }
+    }
+    input.addEventListener("blur", () => finish(true));
+    input.addEventListener("keydown", (event) => {
+      if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+      event.preventDefault();
+      finish(event.key === "Enter");
+    });
+    input.focus();
+    input.select();
+  }
+
+  // 行尾「+」：直接新建一个默认名称的子节点，展开父节点后进入就地改名。
+  map.addEventListener("click", async (event) => {
+    const button = event.target.closest('[data-action="tree-plus"]');
+    if (!button || saving || loading) return;
+    const parentId = button.dataset.id ?? null;
+    const parent = getNode(parentId);
+    const kind = parent?.kind === "direction" ? "project" : "task";
+    const node = {
+      kind, parentId, id: nextId(kind, state.nodes), createdAt: new Date().toISOString(),
+      order: firstOrder(parentId), name: kind === "project" ? "新项目" : "新工作项",
+    };
+    if (!parent) toggledNodes.delete(FLOATING);
+    else if (parent.kind === "direction") toggledNodes.delete(parentId);
+    else toggledNodes.add(parentId);
+    if (!(await saveNodes([...state.nodes, node]))) return;
+    const name = map.querySelector(`[data-node="${CSS.escape(node.id)}"] .tree-name`);
+    rename(name, getNode(node.id));
+  });
+
+  map.addEventListener("dblclick", (event) => {
+    const name = event.target.closest(".tree-name");
+    if (name) rename(name, getNode(name.closest(".tree-row").dataset.node));
+  });
+
+  let menuRow;
+  function closeMenu() {
+    menu.hidden = true;
+    menuRow?.classList.remove("tree-menu-active");
+    menuRow = undefined;
+  }
+
+  document.addEventListener("click", (event) => {
+    if (!menu.contains(event.target)) closeMenu();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeMenu();
+  });
+  document.addEventListener("scroll", closeMenu, true);
+
+  view.addEventListener("contextmenu", (event) => {
+    if (event.target.closest("input, textarea, dialog, .tree-archive > summary, #tree-menu")) return;
+    event.preventDefault();
+    closeMenu();
+    const row = event.target.closest(".tree-row");
+    const node = getNode(row?.dataset.node);
+    if (node?.fixed || saving || loading) return;
+    const actions = [];
+    if (!node) {
+      actions.push(row?.hasAttribute("data-floating") ? ["tree-add-task", "新建浮动工作项"] :
+        ["tree-add-direction", "新建方向"]);
+    } else {
+      if (node.kind === "direction") actions.push(["tree-add-project", "新建项目"]);
+      if (node.kind === "project") actions.push(["tree-add-task", "新建工作项"]);
+      if (node.kind === "task") actions.push(["tree-done", node.done ? "取消完成" : "标记完成"]);
+      actions.push(["tree-rename", "重命名"]);
+      if (node.kind === "project") actions.push(["tree-description", "编辑描述"]);
+      actions.push(["tree-archive", node.archived ? "激活" : "归档"], ["tree-delete", "删除"]);
+    }
+    menu.innerHTML = actions.map(([action, label]) =>
+      `<button type="button" class="text-button" data-action="${action}">${label}</button>`).join("");
+    menuRow = row;
+    row?.classList.add("tree-menu-active");
+    menu.hidden = false;
+    menu.style.left = `${Math.max(0, Math.min(event.clientX, window.innerWidth - menu.offsetWidth))}px`;
+    menu.style.top = `${Math.max(0, Math.min(event.clientY, window.innerHeight - menu.offsetHeight))}px`;
+  });
+
+  menu.addEventListener("click", async (event) => {
+    const action = event.target.closest("button")?.dataset.action;
+    if (!action) return;
+    const row = menuRow;
+    const id = row?.dataset.node;
+    const node = getNode(id);
+    closeMenu();
+    if (saving || loading) return;
+    if (action === "tree-add-direction") edit(null, "direction", null);
+    if (action === "tree-add-project" || action === "tree-add-task") {
+      edit(null, action === "tree-add-project" ? "project" : "task", node?.id ?? null);
+      return;
+    }
+    if (!node || node.fixed) return;
+    if (action === "tree-rename") rename(row.querySelector(".tree-name"), node);
+    if (action === "tree-description") edit(node);
+    if (action === "tree-archive" || action === "tree-done") {
+      const field = action === "tree-archive" ? "archived" : "done";
+      await saveNodes(state.nodes.map((entry) => entry === node ? { ...entry, [field]: !entry[field] } : entry));
+    }
+    if (action === "tree-delete") {
+      if (state.nodes.some((entry) => entry.parentId === id) ||
+          state.records.some((record) => record.taskId === id)) {
+        await showMessage("此节点还有子节点或时间片，无法删除。");
+        return;
+      }
+      if (await showMessage("确认删除这个节点？", true)) {
+        await saveNodes(state.nodes.filter((entry) => entry !== node));
+      }
+    }
+  });
+
+  // 新建节点排在同级最前面，子项很多时也能马上看到。
+  function firstOrder(parentId) {
+    return state.nodes.reduce((min, node) => node.parentId === parentId ? Math.min(min, node.order) : min, 0) - 1;
+  }
+
+  function nextOrder(parentId) {
+    return state.nodes.reduce((max, node) => node.parentId === parentId ? Math.max(max, node.order) : max, -1) + 1;
+  }
+
+  function dropTarget(event) {
+    const source = getNode(draggedId);
+    const row = event.target.closest("[data-node], [data-floating]");
+    if (!source || source.fixed || !row || saving || loading) return;
+    const target = getNode(row.dataset.node);
+    const parentId = target?.id ?? null;
+    if (source.parentId === parentId) return;
+    if ((source.kind === "project" && target?.kind === "direction") ||
+        (source.kind === "task" && (target?.kind === "project" || row.hasAttribute("data-floating")))) {
+      return { source, row, parentId };
+    }
+  }
+
+  function clearDrop() {
+    map.querySelector(".tree-drop")?.classList.remove("tree-drop");
+  }
+  map.addEventListener("dragstart", (event) => {
+    const row = event.target.closest('[draggable="true"]');
+    if (!row || saving || loading) return event.preventDefault();
+    draggedId = row.dataset.node;
+    event.dataTransfer.setData("text/plain", draggedId);
+    event.dataTransfer.effectAllowed = "move";
+  });
+  map.addEventListener("dragover", (event) => {
+    clearDrop();
+    const target = dropTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    target.row.classList.add("tree-drop");
+  });
+  map.addEventListener("dragleave", clearDrop);
+  map.addEventListener("dragend", () => {
+    draggedId = undefined;
+    clearDrop();
+  });
+  map.addEventListener("drop", async (event) => {
+    const target = dropTarget(event);
+    clearDrop();
+    if (!target) return;
+    event.preventDefault();
+    const { source, parentId } = target;
+    draggedId = undefined;
+    await saveNodes(state.nodes.map((node) => node === source ?
+      { ...node, parentId, order: nextOrder(parentId) } : node));
+  });
+}
+
 function bindEvents() {
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.addEventListener("click", () => switchView(button.dataset.view));
@@ -967,85 +996,7 @@ function bindEvents() {
 
   bindEntryForm();
 
-  document.querySelector("#work-item-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (saving) return;
-    const form = event.currentTarget;
-    const formData = new FormData(form);
-    const id = formData.get("workItemId");
-    const name = formData.get("name").trim();
-    if (state.workTypes.length === 0) {
-      await showMessage("请先新建一个工作类型。");
-      return;
-    }
-    if (!name) {
-      await showMessage("请填写关联工作名称。");
-      return;
-    }
-    const item = {
-      ...getWorkItem(id),
-      id: id || nextId("work", state.workItems),
-      name,
-      defaultType: formData.get("defaultType"),
-      description: formData.get("description").trim(),
-    };
-
-    const workItems = id
-      ? state.workItems.map((workItem) => (workItem.id === id ? item : workItem))
-      : [...state.workItems, item];
-    if (!(await saveChanges({ workItems }))) return;
-    refreshUi();
-    if (item.archived !== true && !document.querySelector("#entry-form").elements.recordId.value) {
-      document.querySelector('#entry-form select[name="type"]').value = item.defaultType;
-      renderWorkItemSelect(item.id);
-    }
-    resetWorkItemForm();
-  });
-
-  document.querySelector("#cancel-work-item-edit").addEventListener("click", resetWorkItemForm);
-
-  document.querySelector("#work-type-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (saving) return;
-    const form = event.currentTarget;
-    const formData = new FormData(form);
-    const oldType = formData.get("oldType");
-    const typeName = formData.get("typeName").trim();
-
-    if (!typeName) {
-      await showMessage("请填写工作类型名称。");
-      return;
-    }
-
-    if (state.workTypes.includes(typeName) && typeName !== oldType) {
-      await showMessage("这个工作类型已经存在。");
-      return;
-    }
-
-    const changes = { workTypes: [...state.workTypes, typeName] };
-    if (oldType) {
-      changes.workTypes = state.workTypes.map((type) => (type === oldType ? typeName : type));
-      changes.records = state.records.map((record) =>
-        record.type === oldType ? { ...record, type: typeName } : record
-      );
-      changes.workItems = state.workItems.map((item) =>
-        item.defaultType === oldType ? { ...item, defaultType: typeName } : item
-      );
-    }
-    if (!(await saveChanges(changes))) return;
-    resetWorkTypeForm();
-    refreshUi();
-  });
-
-  document.querySelector("#cancel-work-type-edit").addEventListener("click", resetWorkTypeForm);
-
-
-  document.querySelector("#work-item-select").addEventListener("change", (event) => {
-    const item = getWorkItem(event.target.value);
-    if (item && item.archived !== true) {
-      document.querySelector("#entry-form").elements.type.value = item.defaultType;
-    }
-  });
+  bindTree();
 
   document.querySelector("#timeline-date").addEventListener("change", () => {
     resetEntryForm();
@@ -1071,9 +1022,9 @@ function bindEvents() {
     const filterType = input.dataset.statsFilter;
     const targetSet = filterType === "type" ? statsFilters.excludedTypes : statsFilters.excludedWorkItems;
     if (input.checked) {
-      targetSet.delete(input.value);
+      targetSet.delete(JSON.parse(input.value));
     } else {
-      targetSet.add(input.value);
+      targetSet.add(JSON.parse(input.value));
     }
     renderStats();
   });
@@ -1084,14 +1035,6 @@ function bindEvents() {
     const { action, id } = button.dataset;
     if (action === "edit-record") editRecord(id);
     if (action === "delete-record") await deleteRecord(id);
-    if (action === "edit-work-item") editWorkItem(id);
-    if (action === "delete-work-item") await deleteWorkItem(id);
-    if (action === "toggle-work-item-archive") {
-      const workItems = state.workItems.map((item) => item.id === id ? { ...item, archived: item.archived !== true } : item);
-      if (await saveChanges({ workItems })) refreshUi();
-    }
-    if (action === "edit-work-type") editWorkType(id);
-    if (action === "delete-work-type") await deleteWorkType(id);
   });
 
   document.querySelector("#export-report").addEventListener("click", openExportModal);
@@ -1144,23 +1087,21 @@ function refreshMini() {
   recent.disabled = !last;
   recent.dataset.recordId = last?.id ?? "";
   recent.textContent = last
-    ? `${last.date === date ? "" : last.date + " "}${last.start}–${last.end} · ${last.type} · ${getWorkItem(last.workItemId)?.name ?? "—"}`
+    ? `${last.date === date ? "" : last.date + " "}${last.start}–${last.end} · ${pathLabel(last.taskId)}`
     : "暂无记录";
   document.querySelector("#mini-summary").textContent =
     `${formatLongDate(date)} · 今日已记 ${formatDetailedDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0))}`;
   document.querySelector("#mini-ball").textContent = ballElapsed(state.records, now);
-  renderTypeSelects();
   document.querySelector("#timeline-date").value = date;
   resetEntryForm(lastToday?.end);
-  if (state.workTypes.includes(last?.type)) form.elements.type.value = last.type;
-  renderWorkItemSelect(last?.workItemId);
+  renderWorkItemSelect(last?.taskId);
   form.elements.end.value = clockTime(now);
   miniBaseline = miniFormValues();
   if (draft) {
     for (const [name, value] of draft) {
-      if (name !== "workItemId" && name !== "date") form.elements[name].value = value;
+      if (name !== "taskId" && name !== "date") form.elements[name].value = value;
     }
-    renderWorkItemSelect(new Map(draft).get("workItemId"));
+    renderWorkItemSelect(new Map(draft).get("taskId"));
   }
 }
 
@@ -1169,13 +1110,15 @@ function bindMini() {
   const panel = document.querySelector("#mini-panel");
   const form = document.querySelector("#entry-form");
   const recent = document.querySelector("#mini-recent");
-  const note = form.elements.note.closest("label");
+  const noteField = form.elements.note;
+  const note = noteField.closest("label");
   const details = document.createElement("details");
   details.className = "wide";
   const summary = document.createElement("summary");
   summary.textContent = "备注";
   note.replaceWith(details);
   note.querySelector("span").remove();
+  noteField.setAttribute("aria-label", "备注");
   details.append(summary, note);
   panel.append(form);
   bindEntryForm();
@@ -1289,7 +1232,12 @@ async function refreshFromStorage() {
   if (isMini) document.querySelector("#entry-form").inert = true;
   storageNotice("正在读取工作记录…");
   try {
-    state = await loadStateFromStorage();
+    const loaded = await loadStateFromStorage();
+    if (!loaded) {
+      storageNotice(isMini ? "请回到完整模式读取或升级数据。" : "未升级，应用将退出");
+      return false;
+    }
+    state = loaded;
     if (isMini) {
       refreshMini();
       document.querySelector("#entry-form").inert = false;
@@ -1298,6 +1246,7 @@ async function refreshFromStorage() {
         document.querySelector("#timeline-date").value =
           state.records.find((record) => record.id === pendingRecordId)?.date ?? todayString();
       }
+      if (!hasLoaded) resetEntryForm();
       refreshUi();
       if (pendingRecordId) {
         editRecord(pendingRecordId);
@@ -1305,12 +1254,15 @@ async function refreshFromStorage() {
       }
       shell.inert = false;
     }
+    hasLoaded = true;
     loading = false;
     storageNotice();
     return true;
-  } catch {
+  } catch (error) {
     setPersistenceStatus("读取失败");
-    storageNotice("无法读取工作记录，请检查 JSON 文件和同步状态后重试。", true);
+    storageNotice(error.message.includes("数据文件来自更新的版本") ? "数据文件来自更新的版本" :
+      `无法读取或升级数据，请检查 JSON 文件和同步状态后重试。
+${error.message}`, true);
     return false;
   }
 }
@@ -1327,8 +1279,6 @@ function init() {
   } else {
     bindEvents();
     resetEntryForm();
-    resetWorkItemForm();
-    resetWorkTypeForm();
     window.lucide?.createIcons();
   }
   let refresh = refreshFromStorage();

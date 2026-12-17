@@ -1,0 +1,42 @@
+const assert = require("node:assert/strict");
+const { migrateV1ToV2, normalizeV2 } = require("../migrate");
+
+const first = { id: "r1", date: "2026-12-17", start: "09:00", end: "10:15",
+  workItemId: "p1", type: "甲", content: "原样保留\n", note: "注" };
+const second = { ...first, id: "r2", workItemId: "missing" };
+const legacy = {
+  workTypes: ["甲", "乙"],
+  workItems: [
+    { id: "p1", defaultType: "补建", name: "同名", description: "描述", archived: true },
+    { id: "p2", defaultType: "甲", name: "同名" },
+  ],
+  records: [first, second],
+};
+const snapshot = structuredClone(legacy);
+const result = migrateV1ToV2(legacy);
+assert.deepEqual(legacy, snapshot);
+assert.deepEqual(result, migrateV1ToV2(legacy));
+assert.deepEqual(result, normalizeV2(result));
+assert.deepEqual(result.plans, {});
+const directions = result.nodes.filter((node) => node.kind === "direction");
+assert.deepEqual(directions.map((node) => node.name), ["甲", "乙", "补建"]);
+const projects = result.nodes.filter((node) => node.kind === "project");
+assert.equal(projects.length, 2);
+assert.equal(projects[0].parentId, directions[2].id);
+assert.equal(projects[0].description, "描述");
+assert.equal(projects[0].archived, true);
+for (const project of projects) {
+  const children = result.nodes.filter((node) => node.parentId === project.id);
+  assert.deepEqual(children.map((node) => [node.kind, node.name]), [["task", "未分类"]]);
+}
+const assigned = result.nodes.find((node) => node.parentId === projects[0].id);
+assert.equal(result.records.length, legacy.records.length);
+for (const [index, { type, workItemId, ...record }] of legacy.records.entries()) {
+  assert.deepEqual(result.records[index], { ...record, taskId: index ? "task-temp" : assigned.id });
+}
+assert.throws(() => normalizeV2({ ...result, schemaVersion: 3 }), /来自更新的版本/);
+assert.throws(() => normalizeV2({ ...result, nodes: result.nodes.filter((node) => !node.fixed) }), /格式异常/);
+assert.throws(() => normalizeV2({ ...result,
+  records: [{ ...result.records[0], taskId: projects[0].id }],
+}), /格式异常/);
+console.log("迁移单元测试通过");

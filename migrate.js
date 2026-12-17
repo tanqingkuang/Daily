@@ -1,0 +1,71 @@
+const TEMP_TASK = {
+  id: "task-temp", kind: "task", parentId: null, name: "临时工作",
+  fixed: true, order: 0, createdAt: "1970-01-01T00:00:00.000Z",
+};
+
+function validateV2(value) {
+  if (value?.schemaVersion > 2) throw new Error("数据文件来自更新的版本");
+  const fail = () => { throw new Error("时间片数据格式异常"); };
+  if (value?.schemaVersion !== 2 || !Array.isArray(value.nodes) ||
+      !Array.isArray(value.records) || !value.plans || typeof value.plans !== "object" ||
+      Array.isArray(value.plans)) fail();
+  const byId = new Map();
+  for (const node of value.nodes) {
+    if (typeof node?.id !== "string" || !node.id || byId.has(node.id) ||
+        typeof node.name !== "string" || !node.name.trim() ||
+        typeof node.createdAt !== "string" || !Number.isInteger(node.order)) fail();
+    byId.set(node.id, node);
+  }
+  const temp = byId.get(TEMP_TASK.id);
+  if (!temp?.fixed || temp.name !== TEMP_TASK.name || temp.kind !== "task" ||
+      temp.parentId !== null || temp.done || temp.archived) fail();
+  for (const node of value.nodes) {
+    const parent = byId.get(node.parentId);
+    if ((node.fixed && node !== temp) || !(
+      (node.kind === "direction" && node.parentId === null) ||
+      (node.kind === "project" && parent?.kind === "direction") ||
+      (node.kind === "task" && (node.parentId === null || parent?.kind === "project"))
+    )) fail();
+  }
+  for (const record of value.records) {
+    if (byId.get(record?.taskId)?.kind !== "task" ||
+        !["id", "date", "start", "end", "content", "note"].every((key) => typeof record[key] === "string")) fail();
+  }
+  return value;
+}
+
+function normalizeV2(value) {
+  const { nodes, records, plans } = validateV2(value);
+  return { schemaVersion: 2, nodes, records, plans };
+}
+
+function migrateV1ToV2(v1) {
+  if (!Array.isArray(v1?.workTypes) || !Array.isArray(v1.workItems) || !Array.isArray(v1.records) ||
+      v1.workTypes.some((name) => typeof name !== "string")) throw new Error("旧版数据格式异常");
+  const nodes = [];
+  const directions = new Map();
+  const tasks = new Map();
+  function add(kind, parentId, name, extra) {
+    const id = `${kind}-v1-${nodes.length}`;
+    nodes.push({ id, kind, parentId, name, order: nodes.length, createdAt: TEMP_TASK.createdAt, ...extra });
+    return id;
+  }
+  function direction(name) {
+    if (!directions.has(name)) directions.set(name, add("direction", null, name));
+    return directions.get(name);
+  }
+  v1.workTypes.forEach(direction);
+  for (const item of v1.workItems) {
+    const parentId = direction(item.defaultType || "未指定方向");
+    const projectId = add("project", parentId, item.name, {
+      description: item.description, archived: item.archived,
+    });
+    tasks.set(item.id, add("task", projectId, "未分类"));
+  }
+  const records = v1.records.map(({ id, date, start, end, workItemId, content, note = "" }) =>
+    ({ id, date, start, end, taskId: (workItemId ? tasks.get(workItemId) : undefined) ?? TEMP_TASK.id, content, note }));
+  nodes.push({ ...TEMP_TASK, order: nodes.length });
+  return normalizeV2({ schemaVersion: 2, nodes, records, plans: {} });
+}
+
+module.exports = { TEMP_TASK, migrateV1ToV2, normalizeV2, validateV2 };

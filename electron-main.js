@@ -5,12 +5,8 @@ const path = require("path");
 const { randomUUID } = require("crypto");
 const { setTimeout: delay } = require("timers/promises");
 
-const EMPTY_STATE = {
-  schemaVersion: 1,
-  workTypes: [],
-  workItems: [],
-  records: [],
-};
+const { TEMP_TASK, migrateV1ToV2, normalizeV2 } = require("./migrate");
+const EMPTY_STATE = { schemaVersion: 2, nodes: [TEMP_TASK], records: [], plans: {} };
 
 function getDataDirectory() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) {
@@ -28,15 +24,6 @@ function getDataFile() {
     return path.resolve(getDataDirectory(), process.env.DATA_FILE);
   }
   return path.join(getDataDirectory(), "daily-data.json");
-}
-
-function normalizeState(value) {
-  return {
-    schemaVersion: 1,
-    workTypes: Array.isArray(value?.workTypes) ? value.workTypes : [],
-    workItems: Array.isArray(value?.workItems) ? value.workItems : [],
-    records: Array.isArray(value?.records) ? value.records : [],
-  };
 }
 
 // 只对读取和临时文件写入设限。替换一旦开始，必须等到结果确定。
@@ -67,7 +54,7 @@ async function replaceDataFile(tempFile, dataFile) {
 }
 
 async function writeState(nextState, onReplace) {
-  const normalized = normalizeState(nextState);
+  const normalized = normalizeV2(nextState);
   const dataFile = getDataFile();
   const tempFile = `${dataFile}.${randomUUID()}.tmp`;
   let pending;
@@ -76,7 +63,7 @@ async function writeState(nextState, onReplace) {
       pending = fs.writeFile(tempFile, `${JSON.stringify(normalized, null, 2)}\n`, { signal });
       return pending;
     });
-    onReplace?.();
+    if (onReplace) await onReplace();
     await replaceDataFile(tempFile, dataFile);
     return normalized;
   } catch (error) {
@@ -88,7 +75,7 @@ async function writeState(nextState, onReplace) {
 
 async function readState() {
   const dataFile = getDataFile();
-  const read = () => withFileTimeout((signal) => fs.readFile(dataFile, { encoding: "utf8", signal }));
+  const read = () => withFileTimeout((signal) => fs.readFile(dataFile, { signal }));
   let content;
   try {
     content = await read();
@@ -105,14 +92,20 @@ async function readState() {
       content = await read();
     }
   }
-  const parsed = JSON.parse(content);
-  if (!Array.isArray(parsed?.records) || !Array.isArray(parsed.workItems) || !Array.isArray(parsed.workTypes) ||
-      parsed.records.some((entry) => typeof entry?.start !== "string" || typeof entry?.end !== "string") ||
-      parsed.workItems.some((item) => !item || typeof item !== "object")) {
-    throw new Error("工作记录数据格式异常");
+  const parsed = JSON.parse(content.toString("utf8").replace(/^\uFEFF/, ""));
+  if (parsed?.schemaVersion === 1 || (parsed?.schemaVersion === undefined &&
+      ["workTypes", "workItems", "records"].every((key) => Array.isArray(parsed?.[key])))) {
+    const upgraded = migrateV1ToV2(parsed);
+    return {
+      migration: [parsed.workTypes.length, parsed.workItems.length, parsed.records.length],
+      content, upgraded,
+    };
   }
-  return normalizeState(parsed);
+  return normalizeV2(parsed);
 }
+
+let fullStateReady = false;
+let approvedSource;
 
 function createWindow(autostart) {
   const startInBall = autostart || windowState.mode === "ball";
@@ -356,8 +349,59 @@ function enqueueStorage(operation) {
   return result;
 }
 
-ipcMain.handle("state:load", () => enqueueStorage(readState));
+ipcMain.handle("state:load", (event) => enqueueStorage(async () => {
+  const full = event.sender === fullWindow?.webContents;
+  if (!full && !fullStateReady) return { waitingForFull: true };
+  const loaded = await readState();
+  if (full) {
+    const wasReady = fullStateReady;
+    fullStateReady = !loaded.migration;
+    approvedSource = loaded.content;
+    if (loaded.migration && windowState.mode === "ball") {
+      miniWindow?.hide();
+      windowState.mode = "full";
+      fullWindow.show();
+    } else if (!wasReady && fullStateReady) {
+      miniWindow?.webContents.send("window:refresh");
+    }
+  }
+  return loaded.migration ? { migration: loaded.migration } : loaded;
+}));
+ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
+  if (event.sender !== fullWindow?.webContents || !approvedSource) throw new Error("请先确认升级");
+  const loaded = await readState();
+  if (!loaded.content?.equals(approvedSource)) throw new Error("旧文件已变化，请重新读取后确认");
+  const now = new Date();
+  const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate(), "-", now.getHours(),
+    now.getMinutes(), now.getSeconds()].map((part) => String(part).padStart(part === "-" ? 1 : 2, "0")).join("");
+  const backup = path.join(path.dirname(getDataFile()), `daily-data.v1-backup-${stamp}.json`);
+  const handle = await fs.open(backup, "wx");
+  try {
+    try {
+      await handle.writeFile(loaded.content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    await fs.unlink(backup).catch(() => {});
+    throw error;
+  }
+  await writeState(loaded.upgraded, async () => {
+    if (!(await fs.readFile(getDataFile())).equals(loaded.content)) {
+      throw new Error("备份后原文件已变化，请重新读取后确认");
+    }
+  });
+  approvedSource = undefined;
+  fullStateReady = true;
+  miniWindow?.webContents.send("window:refresh");
+  return loaded.upgraded;
+}));
+ipcMain.handle("state:cancel-migration", (event) => {
+  if (event.sender === fullWindow?.webContents && approvedSource) app.quit();
+});
 ipcMain.handle("state:save", (event, nextState) => enqueueStorage(async () => {
+  if (!fullStateReady || (await readState()).migration) throw new Error("请先完成数据升级");
   // 只返回完成信号，避免每次录入都把完整历史再次复制到页面。
   await writeState(nextState, () => {
     if (!event.sender.isDestroyed()) event.sender.send("state:replacing");

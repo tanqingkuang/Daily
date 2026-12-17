@@ -29,11 +29,11 @@
         <nav class="nav-list" aria-label="主要导航">
           <button class="nav-item active" type="button" data-view="record">
             <i data-lucide="square-pen"></i>
-            <span>新增记录</span>
+            <span>新增时间片</span>
           </button>
           <button class="nav-item" type="button" data-view="work-items">
             <i data-lucide="folder-kanban"></i>
-            <span>关联工作</span>
+            <span>工作树</span>
           </button>
           <button class="nav-item" type="button" data-view="timeline">
             <i data-lucide="list-todo"></i>
@@ -62,13 +62,13 @@
           </div>
         </header>
 
-        <section class="view active" id="record-view" aria-label="新增记录">
+        <section class="view active" id="record-view" aria-label="新增时间片">
           <div class="workspace-grid">
             <form class="entry-panel" id="entry-form">
               <input type="hidden" name="recordId" />
               <div class="panel-header">
                 <div>
-                  <h3 id="entry-title">新增一条工作记录</h3>
+                  <h3 id="entry-title">新增时间片</h3>
                   <p>完成一项工作后填写，提交后会出现在右侧当日时间线。</p>
                 </div>
                 <span class="status-pill">草稿</span>
@@ -81,16 +81,9 @@
                 </label>
 
                 <label class="field">
-                  <span>工作类型</span>
-                  <select name="type">
-                    <option value="">请先新建工作类型</option>
-                  </select>
-                </label>
-
-                <label class="field">
-                  <span>关联工作</span>
-                  <select name="workItemId" id="work-item-select">
-                    <option value="">请先选择工作类型</option>
+                  <span>工作项</span>
+                  <select name="taskId" id="work-item-select">
+                    <option value="">请选择工作项</option>
                   </select>
                 </label>
 
@@ -124,7 +117,7 @@
                 </button>
                 <button class="primary-button" type="submit">
                   <i data-lucide="plus"></i>
-                  <span id="entry-submit-label">加入今日记录</span>
+                  <span id="entry-submit-label">保存时间片</span>
                 </button>
               </div>
             </form>
@@ -132,7 +125,7 @@
             <aside class="day-summary">
               <div class="panel-header compact">
                 <h3>今日概览</h3>
-                <span id="today-record-count">0 条记录</span>
+                <span id="today-record-count">0 个时间片</span>
               </div>
               <div class="metric-stack">
                 <div class="metric-row">
@@ -140,15 +133,15 @@
                   <strong id="total-hours">0min</strong>
                 </div>
                 <div class="metric-row">
-                  <span>主要类型</span>
+                  <span>主要方向</span>
                   <strong id="today-main-type">-</strong>
                 </div>
                 <div class="metric-row">
-                  <span>有备注记录</span>
+                  <span>有备注的时间片</span>
                   <strong id="today-note-count">0 项</strong>
                 </div>
               </div>
-              <div class="mini-chart" id="today-mini-chart" aria-label="类型占比示意图"></div>
+              <div class="mini-chart" id="today-mini-chart" aria-label="方向占比示意图"></div>
               <div class="legend" id="today-legend"></div>
               <div class="mini-timeline-head">
                 <span>当日时间线</span>
@@ -159,89 +152,23 @@
           </div>
         </section>
 
-        <section class="view" id="work-items-view" aria-label="关联工作">
-          <div class="management-layout">
-            <form class="entry-panel" id="work-type-form">
-              <input type="hidden" name="oldType" />
-              <div class="panel-header">
-                <div>
-                  <h3 id="work-type-title">维护工作类型</h3>
-                  <p>先维护分类，再把具体关联工作挂到分类下面。</p>
-                </div>
-                <span class="status-pill">类型</span>
-              </div>
-
-              <div class="field-grid compact-form">
-                <label class="field">
-                  <span>类型名称</span>
-                  <input name="typeName" value="" />
-                </label>
-              </div>
-
-              <div class="form-actions">
-                <button class="secondary-button" type="button" id="cancel-work-type-edit">
-                  <i data-lucide="x"></i>
-                  <span>取消编辑</span>
-                </button>
-                <button class="primary-button" type="submit">
-                  <i data-lucide="plus"></i>
-                  <span id="work-type-submit-label">新建工作类型</span>
-                </button>
-              </div>
-            </form>
-
-            <form class="entry-panel" id="work-item-form">
-              <input type="hidden" name="workItemId" />
-              <div class="panel-header">
-                <div>
-                  <h3 id="work-item-title">维护关联工作</h3>
-                  <p>先在这里创建常用工作项，新增记录时从下拉菜单选择。</p>
-                </div>
-                <span class="status-pill">工作项</span>
-              </div>
-
-              <div class="field-grid compact-form">
-                <label class="field">
-                  <span>工作名称</span>
-                  <input name="name" placeholder="例如：软件设计串讲" />
-                </label>
-
-                <label class="field">
-                  <span>默认类型</span>
-                  <select name="defaultType" id="work-item-type-select">
-                    <option value="">请先新建工作类型</option>
-                  </select>
-                </label>
-
-                <label class="field wide">
-                  <span>说明</span>
-                  <textarea name="description" rows="4" placeholder="可选：说明这个关联工作覆盖的范围"></textarea>
-                </label>
-              </div>
-
-              <div class="form-actions">
-                <button class="secondary-button" type="button" id="cancel-work-item-edit">
-                  <i data-lucide="x"></i>
-                  <span>取消编辑</span>
-                </button>
-                <button class="primary-button" type="submit">
-                  <i data-lucide="plus"></i>
-                  <span id="work-item-submit-label">新建关联工作</span>
-                </button>
-              </div>
-            </form>
-
-            <section class="entry-panel management-overview">
-              <div class="panel-header compact">
-                <div>
-                  <h3>已有工作类型和关联工作</h3>
-                  <p>左侧是工作类型，右侧是该类型下的关联工作。</p>
-                </div>
-                <span><span id="work-type-count">0 项</span> / <span id="work-item-count">0 项</span></span>
-              </div>
-              <div class="work-map" id="work-map"></div>
-            </section>
+        <section class="view" id="work-items-view" aria-label="工作树">
+          <div class="stat-panel">
+            <button class="secondary-button" type="button" id="add-direction">新建方向</button>
+            <div id="work-map"></div>
+            <div id="tree-menu" role="group" aria-label="工作树操作" hidden></div>
           </div>
+          <dialog id="tree-dialog" aria-labelledby="tree-dialog-title">
+            <form class="entry-panel">
+              <h3 id="tree-dialog-title">新建方向</h3>
+              <label class="field"><span>名称</span><input name="name" required autofocus /></label>
+              <label class="field"><span>项目描述</span><textarea name="description"></textarea></label>
+              <div class="item-actions">
+                <button class="secondary-button" type="button" id="cancel-tree-edit">取消</button>
+                <button class="primary-button" type="submit">保存</button>
+              </div>
+            </form>
+          </dialog>
         </section>
 
         <section class="view" id="timeline-view" aria-label="时间线">
@@ -291,17 +218,18 @@
 
           <div class="stats-grid">
             <div class="stat-panel">
-              <h4 id="stats-type-title">类型占比</h4>
+              <h4 id="stats-type-title">方向占比</h4>
               <div class="bar-list" id="stats-type-bars"></div>
             </div>
 
             <div class="stat-panel">
-              <h4>项目耗时</h4>
+              <h4>工作树耗时</h4>
               <table>
                 <thead>
                   <tr>
-                    <th>关联工作</th>
+                    <th>工作树</th>
                     <th>时长</th>
+                    <th>占比</th>
                     <th>工作内容</th>
                   </tr>
                 </thead>
@@ -319,7 +247,7 @@
         <div class="modal-header">
           <div>
             <h3 id="export-modal-title">导出 Markdown 汇报</h3>
-            <p>按工作类型统计占比，按关联工作合并内容，并保留每条记录的时长。</p>
+            <p>按方向统计占比，按方向、项目和工作项组织时间片，并保留每条的时长。</p>
           </div>
           <button class="icon-button" type="button" id="close-export-modal" title="关闭">
             <i data-lucide="x"></i>
@@ -335,7 +263,7 @@
         </div>
       </section>
     </div>
-    <button id="mini-ball" type="button" aria-label="距今日最后一条记录结束的时长" hidden>--</button>
+    <button id="mini-ball" type="button" aria-label="距今日最后一个时间片结束的时长" hidden>--</button>
     <section id="mini-panel" aria-label="快速录入" hidden>
       <header>
         <span id="mini-summary"></span>

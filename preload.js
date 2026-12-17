@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("dailyWorkStorage", {
   loadState: () => ipcRenderer.invoke("state:load"),
+  migrate: () => ipcRenderer.invoke("state:migrate"),
+  cancelMigration: () => ipcRenderer.invoke("state:cancel-migration"),
   saveState: (state) => ipcRenderer.invoke("state:save", state),
   onReplacing: (callback) => {
     ipcRenderer.on("state:replacing", () => callback());
