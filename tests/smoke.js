@@ -14,7 +14,7 @@ async function switchView(page, viewName) {
 }
 
 async function main() {
-  const electronApp = await electron.launch({
+  const launchOptions = {
     args: ["--disable-gpu", "--disable-software-rasterizer", `--user-data-dir=${path.join(portableDataDir, "profile")}`, "."],
     cwd: root,
     env: {
@@ -23,7 +23,8 @@ async function main() {
       DATA_FILE: "test-data.json",
       PORTABLE_EXECUTABLE_DIR: portableDataDir,
     },
-  });
+  };
+  const electronApp = await electron.launch(launchOptions);
   const page = await electronApp.firstWindow();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -32,6 +33,24 @@ async function main() {
   });
 
   try {
+    const menu = await electronApp.evaluate(({ Menu }) => {
+      const items = Menu.getApplicationMenu().items;
+      const containsDevTools = (entries) => entries.some((item) =>
+        item.role === "toggledevtools" || /开发者工具|developer tools/i.test(item.label) ||
+        (item.submenu && containsDevTools(item.submenu.items)));
+      return {
+        labels: items.map((item) => item.label),
+        hasDevTools: containsDevTools(items),
+        loginEnabled: items.find((item) => item.label === "设置")?.submenu.items[0].enabled,
+      };
+    });
+    const expectedLabels = process.platform === "darwin"
+      ? ["每日工作记录", "编辑", "设置", "帮助"]
+      : ["设置", "帮助"];
+    assert.deepStrictEqual(menu.labels, expectedLabels);
+    assert.strictEqual(menu.hasDevTools, false);
+    assert.strictEqual(menu.loginEnabled, false);
+
     await page.waitForSelector(".app-shell:not([inert]) #entry-title", { timeout: 10000 });
 
     const lastSaved = await page.evaluate(async () => {
@@ -390,11 +409,29 @@ async function main() {
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();
-    await fs.promises.rm(portableDataDir, { recursive: true, force: true, maxRetries: 5 });
   }
+
+  const savedWindowState = fs.readFileSync(windowStateFile, "utf8");
+  assert.strictEqual(JSON.parse(savedWindowState).mode, "full");
+  const autostartApp = await electron.launch({
+    ...launchOptions,
+    args: [...launchOptions.args, "--autostart"],
+  });
+  try {
+    const isMini = (window) => new URL(window.url()).searchParams.get("mode") === "mini";
+    const mini = autostartApp.windows().find(isMini) ||
+      await autostartApp.waitForEvent("window", { predicate: isMini, timeout: 10000 });
+    await mini.locator("#mini-ball").waitFor({ timeout: 10000 });
+    assert.strictEqual(await autostartApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length), 1);
+  } finally {
+    await autostartApp.close();
+  }
+  assert.strictEqual(fs.readFileSync(windowStateFile, "utf8"), savedWindowState);
 }
 
 main()
+  .finally(() => fs.promises.rm(portableDataDir, { recursive: true, force: true, maxRetries: 5 }))
   .then(() => {
     console.log("Electron smoke test passed.");
   })

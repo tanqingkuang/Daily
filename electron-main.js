@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, screen } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, screen } = require("electron");
 const { mkdirSync, readFileSync, writeFileSync } = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
@@ -114,7 +114,8 @@ async function readState() {
   return normalizeState(parsed);
 }
 
-function createWindow() {
+function createWindow(autostart) {
+  const startInBall = autostart || windowState.mode === "ball";
   fullWindow = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -122,12 +123,13 @@ function createWindow() {
     minHeight: 680,
     ...windowState.full,
     // 完整模式启动时立刻显示窗口（与旧版一致），不等页面加载完。
-    show: windowState.mode !== "ball",
+    show: !startInBall,
     title: "每日工作记录",
     webPreferences,
   });
   windowState.full = fullWindow.getNormalBounds();
   fullWindow.on("close", () => {
+    if (autostart && windowState.mode === "ball") return;
     windowState.full = fullWindow.getNormalBounds();
     saveWindowState();
   });
@@ -138,9 +140,9 @@ function createWindow() {
     windowState.full = fullWindow.getNormalBounds();
     showBall();
   });
-  if (windowState.mode === "ball") {
+  if (startInBall) {
     // 小球模式启动：先只加载小球，等它显示后再在后台加载隐藏的主窗口，避免两个页面同时抢资源。
-    showBall();
+    showBall(!autostart);
     miniWindow.once("ready-to-show", loadFull);
   } else {
     loadFull();
@@ -251,10 +253,10 @@ function watchCursor() {
   }, 200);
 }
 
-function showBall() {
+function showBall(save = true) {
   fullWindow.hide();
   windowState.mode = "ball";
-  saveWindowState();
+  if (save) saveWindowState();
   if (miniWindow) {
     resizeMini(false);
     miniWindow.webContents.send("window:refresh");
@@ -363,9 +365,58 @@ ipcMain.handle("state:save", (event, nextState) => enqueueStorage(async () => {
 }));
 ipcMain.handle("state:data-file", () => getDataFile());
 
+function setApplicationMenu(loginOptions) {
+  const canSetLogin = app.isPackaged && (process.platform === "win32" || process.platform === "darwin");
+  const about = {
+    label: "关于",
+    click: () => dialog.showMessageBox({
+      title: "关于",
+      message: `每日工作记录 V${app.getVersion()}`,
+      buttons: ["确定"],
+    }),
+  };
+  const quit = { label: "退出", role: "quit" };
+  // Windows 只保留设置和帮助：输入框的复制粘贴等快捷键由系统原生处理，不依赖菜单。
+  // macOS 必须保留应用菜单和编辑菜单，否则 Cmd+C/V 等快捷键会失效。
+  const template = [
+    { label: "设置", submenu: [{
+      label: "开机自启动",
+      type: "checkbox",
+      enabled: canSetLogin,
+      checked: canSetLogin && app.getLoginItemSettings(loginOptions).openAtLogin,
+      click: (item) => {
+        app.setLoginItemSettings({ ...loginOptions, openAtLogin: item.checked });
+        item.checked = app.getLoginItemSettings(loginOptions).openAtLogin;
+      },
+    }] },
+    { label: "帮助", submenu: [about] },
+  ];
+  if (process.platform === "darwin") {
+    template.unshift(
+      { label: "每日工作记录", submenu: [about, quit] },
+      { label: "编辑", submenu: [
+        { label: "撤销", role: "undo" },
+        { label: "重做", role: "redo" },
+        { label: "剪切", role: "cut" },
+        { label: "复制", role: "copy" },
+        { label: "粘贴", role: "paste" },
+        { label: "全选", role: "selectAll" },
+      ] },
+    );
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 app.whenReady().then(() => {
   windowState = readWindowState();
-  createWindow();
+  const loginOptions = process.platform === "win32" ? {
+    path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+    args: ["--autostart"],
+  } : {};
+  const autostart = process.argv.includes("--autostart") ||
+    (process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin);
+  setApplicationMenu(loginOptions);
+  createWindow(autostart);
 });
 
 app.on("window-all-closed", () => {
