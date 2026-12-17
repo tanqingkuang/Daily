@@ -277,22 +277,54 @@ function normalizeTime(value) {
 }
 
 function minutesBetween(start, end) {
-  const [startHour, startMinute] = start.split(":").map(Number);
-  const [endHour, endMinute] = end.split(":").map(Number);
-  return Math.max(0, endHour * 60 + endMinute - (startHour * 60 + startMinute));
+  return Math.max(0, timeMinute(end) - timeMinute(start));
 }
 
 function recordMinutes(record) {
   return minutesBetween(record.start, record.end);
 }
 
-function formatDuration(start, end) {
-  return formatReportDuration(minutesBetween(start, end));
+function timeMinute(time) {
+  const [hour, minute] = (time ?? "").split(":").map(Number);
+  return hour * 60 + minute;
+}
+
+function allocateMinutes(records) {
+  const byRecord = new Map(records.map((record) => [record, 0]));
+  const intervals = [...byRecord.keys()].map((record) => ({
+    record, start: timeMinute(record.start), end: timeMinute(record.end),
+  })).filter(({ start, end }) => Number.isFinite(end - start) && end > start);
+  const points = [...new Set(intervals.flatMap(({ start, end }) => [start, end]))].sort((a, b) => a - b);
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const covered = intervals.filter(({ start, end }) => start <= points[i - 1] && end >= points[i]);
+    if (!covered.length) continue;
+    const length = points[i] - points[i - 1];
+    total += length;
+    for (const { record } of covered) byRecord.set(record, byRecord.get(record) + length / covered.length);
+  }
+  return { total, byRecord };
+}
+
+function allocateByDate(records) {
+  const days = new Map();
+  for (const record of records) {
+    if (!days.has(record.date)) days.set(record.date, []);
+    days.get(record.date).push(record);
+  }
+  const byRecord = new Map();
+  let total = 0;
+  for (const day of days.values()) {
+    const allocation = allocateMinutes(day);
+    total += allocation.total;
+    for (const [record, minutes] of allocation.byRecord) byRecord.set(record, minutes);
+  }
+  return { total, byRecord };
 }
 
 function formatReportDuration(minutes) {
   // 统一格式：不满 1 小时写「45m」，否则保留一位小数，如「4.0h」。
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60) return `${Math.round(minutes)}m`;
   return `${(minutes / 60).toFixed(1)}h`;
 }
 
@@ -586,9 +618,8 @@ function renderWorkItems() {
   document.querySelector("#tree-menu").hidden = true;
   const totals = new Map();
   let floatingMinutes = 0;
-  for (const record of state.records) {
+  for (const [record, minutes] of allocateByDate(state.records).byRecord) {
     const path = nodePath(record.taskId);
-    const minutes = recordMinutes(record);
     if (path.length === 1) floatingMinutes += minutes;
     for (const node of path) totals.set(node.id, (totals.get(node.id) ?? 0) + minutes);
   }
@@ -638,39 +669,111 @@ function renderWorkItems() {
 }
 
 function renderTimeline() {
-  const selectedDate = document.querySelector("#timeline-date").value || todayString();
+  const date = document.querySelector("#timeline-date").value || todayString();
   const list = document.querySelector("#timeline-list");
-  const dayRecords = state.records
-    .filter((record) => record.date === selectedDate)
-    .sort((a, b) => a.start.localeCompare(b.start));
-
-  if (dayRecords.length === 0) {
-    list.innerHTML = `<div class="empty-state">这一天还没有记录。</div>`;
+  const records = state.records.filter((record) => record.date === date);
+  const blocks = records.map((record) => {
+    const start = timeMinute(record.start);
+    return { record, start, end: Math.max(start, timeMinute(record.end)) };
+  }).sort((a, b) => a.start - b.start);
+  const { total, byRecord } = allocateMinutes(records);
+  const first = blocks[0]?.start ?? 0;
+  const last = blocks.reduce((end, block) => Math.max(end, block.end), first);
+  document.querySelector("#timeline-summary").textContent =
+    `实际记录 ${(total / 60).toFixed(1)}h · 空白 ${((last - first - total) / 60).toFixed(1)}h`;
+  if (!blocks.length) {
+    list.innerHTML = '<div class="empty-state">这一天还没有记录。</div>';
     return;
   }
 
-  list.innerHTML = dayRecords
-    .map((record) => {
-      const safeId = escapeHtml(record.id);
-      return `
-        <article class="timeline-item">
-          <div class="time-block">
-            <strong>${escapeHtml(record.start)} - ${escapeHtml(record.end)}</strong><br />
-            <span>${formatDuration(record.start, record.end)}</span>
-          </div>
-          <div class="timeline-main">
-            <h4>${escapeHtml(pathLabel(record.taskId))}</h4>
-            <p>${escapeHtml(record.content)}</p>
-            ${record.note ? `<p class="note-line">${escapeHtml(record.note)}</p>` : ""}
-            <div class="item-actions">
-              <button class="text-button" type="button" data-action="edit-record" data-id="${safeId}">编辑</button>
-              <button class="text-button danger" type="button" data-action="delete-record" data-id="${safeId}">删除</button>
-            </div>
-          </div>
-        </article>
-      `;
-    })
-    .join("");
+  const origin = Math.floor(first / 60) * 60;
+  const limit = (Math.floor(last / 60) + 1) * 60;
+  const position = (minute) => (minute - origin) * 1.6;
+  const clock = (minute) => [Math.floor(minute / 60), minute % 60]
+    .map((part) => String(part).padStart(2, "0")).join(":");
+  const visualEnd = (block) => Math.max(block.end, block.start + 28 / 1.6);
+
+  let ticks = "";
+  let labels = "";
+  for (let hour = origin; hour <= limit; hour += 60) {
+    ticks += `<div class="calendar-tick" style="top:${position(hour)}px"></div>`;
+    labels += `<span style="top:${position(hour)}px">${clock(hour)}</span>`;
+  }
+
+  let gaps = "";
+  let coveredUntil = null;
+  for (const { start, end } of blocks.filter((block) => block.end > block.start)) {
+    if (coveredUntil !== null && start - coveredUntil >= 5) {
+      const from = clock(coveredUntil);
+      const to = clock(start);
+      gaps += `<button type="button" class="calendar-gap" data-action="fill-gap" data-date="${escapeHtml(date)}"
+        data-start="${from}" data-end="${to}" style="top:${position(coveredUntil)}px;height:${(start - coveredUntil) * 1.6}px">${from}–${to} 未记录</button>`;
+    }
+    coveredUntil = Math.max(coveredUntil ?? end, end);
+  }
+
+  const byProject = new Map();
+  for (const block of blocks) {
+    const project = nodePath(block.record.taskId).find((node) => node?.kind === "project");
+    const id = project?.id ?? null;
+    if (!byProject.has(id)) byProject.set(id, []);
+    byProject.get(id).push(block);
+  }
+
+  const hues = [220, 158, 35, 263, 0, 192];
+  const columns = nodeChildren("direction", null).flatMap((direction, directionIndex) =>
+    nodeChildren("project", direction.id).map((project, projectIndex) => {
+      const shade = projectIndex % 4;
+      const saturation = (80 - shade * 7) / (1 + Math.floor(projectIndex / 4) / 4);
+      const color = `hsl(${hues[directionIndex % hues.length]} ${saturation}% ${36 + shade * 7}%)`;
+      return { id: project.id, name: project.name, direction: direction.name, color };
+    }));
+  columns.push({ id: null, name: "未整理", direction: "", color: "#64748b" });
+
+  const entries = columns.filter(({ id }) => byProject.has(id)).map(({ id, name, direction, color }) => {
+    const projectBlocks = byProject.get(id);
+    const clusters = [];
+    let clusterEnd = -Infinity;
+    for (const block of projectBlocks) {
+      if (block.start >= clusterEnd) clusters.push([]);
+      clusters.at(-1).push(block);
+      // 按显示高度（含最小高度）判断是否并排，避免短记录压住下一条。
+      clusterEnd = Math.max(clusterEnd, visualEnd(block));
+    }
+    const minutes = projectBlocks.reduce((sum, { record }) => sum + byRecord.get(record), 0);
+    const subtitle = [direction, formatDetailedDuration(Math.round(minutes))].filter(Boolean).join(" · ");
+    const projectEntries = clusters.map((cluster) => {
+      const columnEnds = [];
+      for (const block of cluster) {
+        const available = columnEnds.findIndex((end) => end <= block.start);
+        block.column = available < 0 ? columnEnds.length : available;
+        columnEnds[block.column] = visualEnd(block);
+      }
+      const width = 100 / columnEnds.length;
+      return cluster.map(({ record, start, end, column }) => {
+        const id = escapeHtml(record.id);
+        const title = escapeHtml([pathLabel(record.taskId), record.content, record.note].filter(Boolean).join("\n"));
+        return `<article class="calendar-record" data-record-id="${id}" style="top:${position(start)}px;
+          height:${(end - start) * 1.6}px;left:${column * width}%;width:${width}%">
+          <button type="button" class="calendar-edit" data-action="edit-record" data-id="${id}" title="${title}">
+            <strong>${escapeHtml(record.start)}–${escapeHtml(record.end)}</strong>
+            <span>${escapeHtml(getNode(record.taskId).name)} · ${escapeHtml(record.content.split(/\r?\n/, 1)[0])}</span>
+          </button>
+          <button type="button" class="calendar-delete" data-action="delete-record" data-id="${id}" aria-label="删除时间片">×</button>
+        </article>`;
+      }).join("");
+    }).join("");
+    return `<section class="calendar-project" data-project="${escapeHtml(id ?? "")}" style="--record-color:${color}">
+      <header class="calendar-heading"><strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong><span>${escapeHtml(subtitle)}</span></header>
+      <div class="calendar-track">${projectEntries}</div>
+    </section>`;
+  });
+
+  list.innerHTML = `<div class="calendar-scroll"><div class="calendar-grid" style="--project-count:${entries.length};--track-height:${position(limit)}px">
+    <div class="calendar-axis"><div class="calendar-track">${labels}</div></div>
+    ${entries.join("")}
+    <div class="calendar-overlay">${ticks}${gaps}</div>
+  </div></div>`;
 }
 
 function renderMiniTimeline() {
@@ -681,7 +784,7 @@ function renderMiniTimeline() {
   const dayRecords = state.records
     .filter((record) => record.date === selectedDate)
     .sort((a, b) => a.start.localeCompare(b.start));
-  const totalMinutes = dayRecords.reduce((sum, record) => sum + recordMinutes(record), 0);
+  const totalMinutes = allocateMinutes(dayRecords).total;
 
   if (duration) {
     duration.textContent = formatDetailedDuration(totalMinutes);
@@ -711,14 +814,14 @@ function reportPath(taskId) {
   ];
 }
 
-function groupRecords(records) {
+function groupRecords(records, byRecord = allocateByDate(records).byRecord) {
   const groups = new Map();
   for (const record of records) {
     let siblings = groups;
     for (const node of reportPath(record.taskId)) {
       if (!siblings.has(node.id)) siblings.set(node.id, { ...node, minutes: 0, children: new Map(), records: [] });
       const group = siblings.get(node.id);
-      group.minutes += recordMinutes(record);
+      group.minutes += byRecord.get(record) ?? 0;
       group.records.push(record);
       siblings = group.children;
     }
@@ -746,7 +849,7 @@ function getFilteredStatsRecords(records) {
 function updateSummary() {
   const today = document.querySelector("#timeline-date").value || todayString();
   const dayRecords = state.records.filter((record) => record.date === today);
-  const totalMinutes = dayRecords.reduce((sum, record) => sum + recordMinutes(record), 0);
+  const totalMinutes = allocateMinutes(dayRecords).total;
   const typeStats = getTypeStats(dayRecords);
 
   document.querySelector(".eyebrow").textContent = formatLongDate(today);
@@ -770,14 +873,13 @@ function updateSummary() {
 function renderStats() {
   const range = getRange(activeStatsRange);
   const records = recordsInRange(range);
-  const selected = new Set(getFilteredStatsRecords(records));
-  const total = [...selected].reduce((sum, record) => sum + recordMinutes(record), 0);
+  const { total, byRecord: selected } = allocateByDate(getFilteredStatsRecords(records));
   document.querySelector("#stats-type-title").textContent =
     `方向占比（${range.start} 至 ${range.end}，${formatReportDuration(total)}）`;
-  const groups = byMinutes(groupRecords(records));
+  const groups = byMinutes(groupRecords(records, selected));
   const percent = (minutes) => `${(total ? minutes / total * 100 : 0).toFixed(1)}%`;
   const includedMinutes = (group) => group.records.reduce((sum, record) =>
-    sum + (selected.has(record) ? recordMinutes(record) : 0), 0);
+    sum + (selected.get(record) ?? 0), 0);
   function filter(group, type, disabled = false) {
     const set = type === "type" ? statsFilters.excludedTypes : statsFilters.excludedWorkItems;
     return `<input type="checkbox" aria-label="${escapeHtml(group.name)}" data-stats-filter="${type}"
@@ -802,8 +904,9 @@ function renderStats() {
 
 function buildExportMarkdown() {
   const range = getRange(activeStatsRange);
-  const groups = byMinutes(groupRecords(getFilteredStatsRecords(recordsInRange(range))));
-  const total = groups.reduce((sum, group) => sum + group.minutes, 0);
+  const records = getFilteredStatsRecords(recordsInRange(range));
+  const { total, byRecord } = allocateByDate(records);
+  const groups = byMinutes(groupRecords(records, byRecord));
   const lines = ["# 工作统计汇报", "", `统计范围：${range.start} 至 ${range.end}`,
     `总计：${formatReportDuration(total)}`, ""];
   for (const direction of groups) {
@@ -1660,6 +1763,15 @@ function bindEvents() {
     const { action, id } = button.dataset;
     if (action === "edit-record") editRecord(id);
     if (action === "delete-record") await deleteRecord(id);
+    if (action === "fill-gap") {
+      const { date, start, end } = button.dataset;
+      resetEntryForm(start);
+      const form = document.querySelector("#entry-form");
+      form.elements.date.value = date;
+      form.elements.end.value = end;
+      switchView("record");
+      form.elements.content.focus();
+    }
   });
 
   document.querySelector("#export-report").addEventListener("click", openExportModal);
@@ -1697,7 +1809,7 @@ function refreshMini() {
   const records = state.records.filter((record) => record.date === date);
   const last = latestRecord(state.records);
   document.querySelector("#mini-summary").textContent =
-    `${Number(date.slice(5, 7))}/${Number(date.slice(8))} 周${"日一二三四五六"[new Date(`${date}T00:00`).getDay()]} · 已记 ${formatDetailedDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0))}`;
+    `${Number(date.slice(5, 7))}/${Number(date.slice(8))} 周${"日一二三四五六"[new Date(`${date}T00:00`).getDay()]} · 已记 ${formatDetailedDuration(allocateMinutes(records).total)}`;
   document.querySelector("#mini-ball").textContent = ballElapsed(state.records, now);
   document.querySelector("#timeline-date").value = date;
   quickRecord.refresh();

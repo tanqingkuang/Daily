@@ -1404,4 +1404,154 @@ body.mini-mode {
   color: #166534;
 }
 
+.calendar-scroll {
+  overflow-x: auto;
+}
 
+.calendar-grid {
+  --heading-height: 52px;
+  position: relative;
+  display: grid;
+  grid-template-columns: 54px repeat(var(--project-count), minmax(140px, 1fr));
+  width: max(100%, calc(54px + var(--project-count) * 140px));
+  padding-bottom: 14px;
+}
+
+.calendar-axis {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  padding-top: var(--heading-height);
+  background: white;
+}
+
+.calendar-project {
+  min-width: 0;
+  border-left: 1px solid #cbd5e1;
+  background: color-mix(in srgb, var(--record-color) 7%, white);
+}
+
+.calendar-heading {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: var(--heading-height);
+  padding: 0 6px;
+  text-align: center;
+}
+
+.calendar-heading strong {
+  color: var(--record-color);
+}
+
+.calendar-heading span {
+  color: #475569;
+  font-size: 12px;
+}
+
+.calendar-heading > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-track {
+  position: relative;
+  height: var(--track-height);
+}
+
+.calendar-overlay {
+  position: absolute;
+  inset: var(--heading-height) 0 auto 54px;
+  height: var(--track-height);
+  pointer-events: none;
+}
+
+.calendar-tick,
+.calendar-record,
+.calendar-gap {
+  position: absolute;
+}
+
+.calendar-tick {
+  inset-inline: 0;
+  border-top: 1px solid #e2e8f0;
+  pointer-events: none;
+}
+
+.calendar-axis span {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+  color: #475569;
+  font-size: 12px;
+}
+
+.calendar-record {
+  display: flex;
+  z-index: 1;
+  box-sizing: border-box;
+  overflow: hidden;
+  min-height: 28px;
+  border: 1px solid var(--record-color);
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--record-color) 35%, white);
+}
+
+.calendar-record:focus-within,
+.calendar-gap:focus-visible {
+  z-index: 2;
+}
+
+.calendar-edit,
+.calendar-delete {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.calendar-edit {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 12px;
+  line-height: 13px;
+}
+
+.calendar-edit strong,
+.calendar-edit span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-delete {
+  align-self: flex-start;
+  padding: 2px 5px;
+}
+
+.calendar-gap {
+  inset-inline: 0;
+  box-sizing: border-box;
+  width: 100%;
+  pointer-events: auto;
+  min-height: 20px;
+  padding: 0 4px;
+  border: 1px dashed #64748b;
+  border-radius: 6px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+
+.calendar-gap:hover { background: #f1f5f9; color: #475569; }
