@@ -3,6 +3,12 @@ const TEMP_TASK = {
   fixed: true, order: 0, createdAt: "1970-01-01T00:00:00.000Z",
 };
 
+function validDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
+}
+
 function validateV2(value) {
   if (value?.schemaVersion > 2) throw new Error("数据文件来自更新的版本");
   const fail = () => { throw new Error("时间片数据格式异常"); };
@@ -31,24 +37,27 @@ function validateV2(value) {
     if (byId.get(record?.taskId)?.kind !== "task" ||
         !["id", "date", "start", "end", "content", "note"].every((key) => typeof record[key] === "string")) fail();
   }
+  for (const [date, ids] of Object.entries(value.plans)) {
+    if (validDate(date) && (!Array.isArray(ids) || ids.some((id) => typeof id !== "string"))) fail();
+  }
   return value;
 }
 
 function normalizeV2(value) {
   const { nodes, records, plans } = validateV2(value);
+  const taskIds = new Set(nodes.filter((node) => node.kind === "task" && node.id !== TEMP_TASK.id)
+    .map((node) => node.id));
+  const normalizedPlans = Object.fromEntries(Object.entries(plans)
+    .filter(([date]) => validDate(date))
+    .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
   return { schemaVersion: 2, nodes: nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
     if (node.kind === "task" && !node.fixed) {
       if (["high", "medium", "low"].includes(priority)) normalized.priority = priority;
-      if (typeof deadline === "string" && /^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
-        const timestamp = Date.parse(deadline);
-        if (Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === deadline) {
-          normalized.deadline = deadline;
-        }
-      }
+      if (validDate(deadline)) normalized.deadline = deadline;
     }
     return normalized;
-  }), records, plans };
+  }), records, plans: normalizedPlans };
 }
 
 function migrateV1ToV2(v1) {

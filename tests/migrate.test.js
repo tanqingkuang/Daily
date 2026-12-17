@@ -49,4 +49,14 @@ assert.throws(() => normalizeV2({ ...result, nodes: result.nodes.filter((node) =
 assert.throws(() => normalizeV2({ ...result,
   records: [{ ...result.records[0], taskId: projects[0].id }],
 }), /格式异常/);
+const planned = normalizeV2({ ...result, plans: {
+  "2026-12-17": [assigned.id, assigned.id, "missing", projects[0].id, fixed.id],
+  "2026-02-30": [assigned.id],
+  "2026-2-03": [assigned.id],
+  "2026-12-18": [],
+} });
+assert.deepEqual(planned.plans, { "2026-12-17": [assigned.id], "2026-12-18": [] });
+for (const plans of [[], { "2026-12-17": "task" }, { "2026-12-17": [1] }]) {
+  assert.throws(() => normalizeV2({ ...result, plans }), /格式异常/);
+}
 console.log("迁移单元测试通过");

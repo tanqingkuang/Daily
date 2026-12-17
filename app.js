@@ -99,10 +99,13 @@ async function writeState(payload) {
   setPersistenceStatus("已保存到浏览器", "browser");
 }
 
-function showMessage(message, needsConfirmation = false) {
+function showMessage(message, needsConfirmation = false, { ok = "确定", cancel = "取消" } = {}) {
   const dialog = document.querySelector("#message-dialog");
   dialog.querySelector("p").textContent = message;
-  dialog.querySelector("[value=cancel]").hidden = !needsConfirmation;
+  const cancelButton = dialog.querySelector("[value=cancel]");
+  cancelButton.hidden = !needsConfirmation;
+  cancelButton.textContent = cancel;
+  dialog.querySelector("[value=ok]").textContent = ok;
   dialog.returnValue = "";
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
@@ -551,6 +554,20 @@ function renderWorkItemSelect(preferredId) {
   const chosen = preferredId ?? (entryTaskPicker.getValue() || latestRecord(state.records)?.taskId);
   entryTaskPicker.refresh();
   entryTaskPicker.setValue(chosen);
+  renderPlanChips();
+}
+
+// 新增时间片上方列出今日规划，点一下即填入三段选择框。
+function renderPlanChips() {
+  const tasks = [getNode("task-temp"), ...(state.plans[todayString()] ?? []).map(getNode)]
+    .filter((node) => node?.kind === "task" && !taskStatus(node));
+  const chips = document.querySelector("#entry-plan-chips");
+  chips.innerHTML = tasks.map((node) =>
+    `<button type="button" class="plan-chip" data-task-id="${escapeHtml(node.id)}" title="${escapeHtml(pathLabel(node.id))}">${escapeHtml(nodePath(node.id).map((entry) => entry.name).join("/"))}</button>`).join("");
+  chips.onclick = (event) => {
+    const id = event.target.closest(".plan-chip")?.dataset.taskId;
+    if (id) entryTaskPicker.setValue(id);
+  };
 }
 
 const toggledNodes = new Set();
@@ -810,6 +827,7 @@ function buildExportMarkdown() {
 // 只在数据变化后首次打开对应页面时重建列表。
 const viewRenderers = {
   record: renderMiniTimeline,
+  plan: renderPlan,
   timeline: renderTimeline,
   stats: renderStats,
   "work-items": renderWorkItems,
@@ -969,6 +987,186 @@ function bindEntryForm() {
 
 }
 
+// 新建节点排在同级最前面，子项很多时也能马上看到。
+function firstOrder(parentId) {
+  return state.nodes.reduce((min, node) => node.parentId === parentId ? Math.min(min, node.order) : min, 0) - 1;
+}
+
+const PLAN_SORT_KEY = "daily-plan-sort";
+
+function availableTodo(node) {
+  return node?.kind === "task" && !node.fixed && !taskStatus(node);
+}
+
+function renderPlan() {
+  const sort = localStorage.getItem(PLAN_SORT_KEY) ?? "priority";
+  const planned = (state.plans[todayString()] ?? []).map(getNode).filter((node) => node?.kind === "task" && !node.fixed);
+  const plannedIds = new Set(planned.map((node) => node.id));
+  // 迁移生成的「未分类」只用于承接旧时间片，不作为 TODO 出现在池中。
+  const pool = state.nodes.filter((node) => availableTodo(node) && !plannedIds.has(node.id) && node.name !== "未分类");
+  const byDeadline = (a, b) => (a.deadline || "9999-12-31").localeCompare(b.deadline || "9999-12-31");
+  const rank = { high: 0, medium: 1, low: 2 };
+  const byPriority = (a, b) => (rank[a.priority] ?? 3) - (rank[b.priority] ?? 3);
+  const priorityOrder = (a, b) => byPriority(a, b) || byDeadline(a, b) || a.order - b.order;
+
+  for (const button of document.querySelectorAll("[data-plan-sort]")) {
+    const active = button.dataset.planSort === sort;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active);
+  }
+
+  function row(node, inPool) {
+    const name = escapeHtml(node.name);
+    const priority = PRIORITIES.includes(node.priority) ? " tree-priority-" + node.priority : "";
+    const deadline = deadlineStatus(node.deadline, Boolean(taskStatus(node)));
+    const path = node.parentId === null ? "未整理" : nodePath(node.id).slice(0, -1).map((entry) => entry.name).join(" / ");
+    return `<div class="tree-row tree-task plan-row${priority}" data-node="${escapeHtml(node.id)}" draggable="${!node.fixed}">
+      ${!inPool && !node.fixed ? `<input class="tree-complete" type="checkbox" aria-label="完成：${name}"${node.done ? " checked" : ""} />` : ""}
+      <span class="plan-name"><span class="${node.done ? "tree-done" : ""}">${name}</span>${node.fixed ? "" : `<small>${escapeHtml(path)}</small>`}</span>
+      ${deadline ? `<span class="tree-deadline tree-deadline-${deadline.kind}">${deadline.text}</span>` : ""}
+      ${node.fixed ? "<small>常驻</small>" : `<button type="button" class="text-button" data-action="${inPool ? "plan-add" : "plan-remove"}" aria-label="${inPool ? "加入今日规划" : "移出今日规划"}">${inPool ? "→" : "×"}</button>`}
+    </div>`;
+  }
+
+  const poolRows = (nodes) => nodes.map((node) => row(node, true)).join("");
+  let poolHtml;
+  if (sort === "project") {
+    const groups = new Map();
+    for (const node of pool.sort(priorityOrder)) {
+      if (!groups.has(node.parentId)) groups.set(node.parentId, []);
+      groups.get(node.parentId).push(node);
+    }
+    const projects = nodeChildren("direction", null).flatMap((direction) => nodeChildren("project", direction.id));
+    poolHtml = [null, ...projects.map((project) => project.id)].map((id) => {
+      const group = groups.get(id);
+      if (!group) return "";
+      const label = id === null ? "未整理" : nodePath(group[0].id).slice(0, -1).map((node) => node.name).join(" / ");
+      const key = id ?? FLOATING;
+      const open = planGroupOpen.get(key) ?? pool.length <= PLAN_GROUP_OPEN_LIMIT;
+      return `<details class="plan-group" data-plan-group="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(label)}<small>${group.length}</small></summary>${poolRows(group)}</details>`;
+    }).join("");
+  } else {
+    poolHtml = poolRows(pool.sort(sort === "deadline"
+      ? (a, b) => byDeadline(a, b) || byPriority(a, b) || a.order - b.order : priorityOrder));
+  }
+  document.querySelector("#plan-pool").innerHTML = poolHtml;
+
+  const completed = planned.filter((node) => node.done);
+  const planRows = (nodes) => nodes.map((node) => row(node, false)).join("");
+  document.querySelector("#plan-list").innerHTML = row(getNode("task-temp"), false) +
+    planRows(planned.filter((node) => !node.done)) +
+    (completed.length ? `<details class="tree-completed"><summary>已完成（${completed.length}）</summary>${planRows(completed)}</details>` : "") +
+    (planned.length ? "" : '<p class="plan-hint">从左边拖入或点 → 加入今天要做的事</p>');
+}
+
+// 项目排列时：TODO 不多于该数量默认展开各项目，否则默认收起；手动展开/收起保持到下次切换排序。
+const PLAN_GROUP_OPEN_LIMIT = 12;
+const planGroupOpen = new Map();
+
+async function savePlan(date, ids, changes = {}) {
+  if (!(await saveChanges({ ...changes, plans: { ...state.plans, [date]: ids } }))) return false;
+  refreshUi();
+  return true;
+}
+
+async function carryOverPlan() {
+  const today = todayString();
+  if (Object.hasOwn(state.plans, today)) return;
+  const previous = Object.keys(state.plans).filter((date) => date < today && state.plans[date].length).sort().at(-1);
+  if (!previous) return;
+  const ids = state.plans[previous].filter((id) => availableTodo(getNode(id)));
+  if (!ids.length) return;
+  const accepted = await showMessage(`上次规划（${previous}）还有 ${ids.length} 项没完成，要移到今天的规划吗？`, true,
+    { ok: "移到今天", cancel: "不用了" });
+  await savePlan(today, accepted ? ids : []);
+}
+
+function bindPlan(editTask, changeCompletion, saveNodes) {
+  const view = document.querySelector("#plan-view");
+  const pool = document.querySelector("#plan-pool");
+  const target = document.querySelector("#plan-target");
+  const dragType = "application/x-daily-plan-task";
+  const removeType = "application/x-daily-plan-remove";
+  const poolCard = pool.closest(".plan-card");
+
+  function changePlan(id, add) {
+    const today = todayString();
+    const ids = state.plans[today] ?? [];
+    if (add ? !availableTodo(getNode(id)) || ids.includes(id) : !ids.includes(id)) return;
+    return savePlan(today, add ? [...ids, id] : ids.filter((entry) => entry !== id));
+  }
+
+  view.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button?.dataset.planSort && !saving && !loading) {
+      localStorage.setItem(PLAN_SORT_KEY, button.dataset.planSort);
+      planGroupOpen.clear();
+      renderPlan();
+    }
+    const action = button?.dataset.action;
+    if (action === "plan-add" || action === "plan-remove") {
+      void changePlan(button.closest(".plan-row").dataset.node, action === "plan-add");
+    }
+  });
+  view.addEventListener("dblclick", (event) => {
+    const row = event.target.closest(".plan-row");
+    if (row && !event.target.closest("input, button")) editTask(getNode(row.dataset.node));
+  });
+  target.addEventListener("change", changeCompletion);
+  pool.addEventListener("toggle", (event) => {
+    const key = event.target.dataset?.planGroup;
+    if (key && event.target.isConnected) planGroupOpen.set(key, event.target.open);
+  }, true);
+  // 池中的行拖到右列＝加入规划；规划中的行拖回左列＝移出规划。
+  view.addEventListener("dragstart", (event) => {
+    const row = event.target.closest(".plan-row");
+    if (!row || !row.draggable || saving || loading) return event.preventDefault();
+    event.dataTransfer.setData(pool.contains(row) ? dragType : removeType, row.dataset.node);
+    event.dataTransfer.effectAllowed = "move";
+  });
+  target.addEventListener("dragover", (event) => {
+    if (saving || loading || !event.dataTransfer.types.includes(dragType)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+  });
+  poolCard.addEventListener("dragover", (event) => {
+    if (saving || loading || !event.dataTransfer.types.includes(removeType)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+  });
+  poolCard.addEventListener("drop", (event) => {
+    const id = event.dataTransfer.getData(removeType);
+    if (!id) return;
+    event.preventDefault();
+    void changePlan(id, false);
+  });
+  target.addEventListener("drop", (event) => {
+    const id = event.dataTransfer.getData(dragType);
+    if (!id) return;
+    event.preventDefault();
+    void changePlan(id, true);
+  });
+  view.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const input = form.elements.name;
+    const name = input.value.trim();
+    if (!name || saving || loading) return;
+    const node = {
+      kind: "task", parentId: null, id: nextId("task", state.nodes), name,
+      createdAt: new Date().toISOString(), order: firstOrder(null),
+    };
+    const changes = { nodes: [...state.nodes, node] };
+    const today = todayString();
+    if (form.hasAttribute("data-join-plan")) {
+      if (!(await savePlan(today, [...(state.plans[today] ?? []), node.id], changes))) return;
+    } else if (!(await saveNodes(changes.nodes))) {
+      return;
+    }
+    if (input.value.trim() === name) form.reset();
+  });
+}
+
 function bindTree() {
   const map = document.querySelector("#work-map");
   const view = map.closest(".view");
@@ -1086,7 +1284,7 @@ function bindTree() {
     });
   });
 
-  map.addEventListener("change", async (event) => {
+  async function changeCompletion(event) {
     const checkbox = event.target;
     if (!checkbox.matches(".tree-complete")) return;
     const node = getNode(checkbox.closest(".tree-row").dataset.node);
@@ -1094,7 +1292,9 @@ function bindTree() {
     if (saving || loading || !(await saveTask(node, { done }))) {
       checkbox.checked = Boolean(node.done);
     }
-  });
+  }
+  map.addEventListener("change", changeCompletion);
+  bindPlan(editTask, changeCompletion, saveNodes);
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1263,11 +1463,6 @@ function bindTree() {
     }
   });
 
-  // 新建节点排在同级最前面，子项很多时也能马上看到。
-  function firstOrder(parentId) {
-    return state.nodes.reduce((min, node) => node.parentId === parentId ? Math.min(min, node.order) : min, 0) - 1;
-  }
-
   function nextOrder(parentId) {
     return state.nodes.reduce((max, node) => node.parentId === parentId ? Math.max(max, node.order) : max, -1) + 1;
   }
@@ -1337,9 +1532,9 @@ function bindEvents() {
     refreshUi();
   });
 
-  document.querySelectorAll(".segmented button").forEach((button) => {
+  document.querySelectorAll("#stats-view .segmented button").forEach((button) => {
     button.addEventListener("click", () => {
-      document.querySelectorAll(".segmented button").forEach((item) => {
+      document.querySelectorAll("#stats-view .segmented button").forEach((item) => {
         item.classList.toggle("active", item === button);
       });
       activeStatsRange = button.dataset.range;
@@ -1591,6 +1786,7 @@ async function refreshFromStorage() {
     hasLoaded = true;
     loading = false;
     storageNotice();
+    if (!isMini) await carryOverPlan();
     return true;
   } catch (error) {
     setPersistenceStatus("读取失败");

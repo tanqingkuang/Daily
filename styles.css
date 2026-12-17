@@ -1344,3 +1344,28 @@ body.mini-mode {
 #task-dialog .secondary-button { border-color: transparent; background: transparent; }
 .tree-floating-name { font-size: 16px; font-weight: 700; }
 .tree-badge { font-size: 12px; color: #92400e; background: #fef3c7; border-radius: 999px; padding: 1px 8px; }
+
+.plan-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.plan-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; }
+.plan-card h2 { margin: 0 0 12px; font-size: 16px; }
+.plan-create, .plan-sort { margin-bottom: 10px; }
+.plan-create input { width: 100%; }
+.plan-row .plan-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plan-row small { display: block; }
+.plan-card small, .plan-card h3, .plan-hint { color: #64748b; font-size: 12px; }
+.plan-card h3 { margin: 12px 0 4px; }
+@media (max-width: 760px) {
+  .plan-columns { grid-template-columns: 1fr; }
+}
+.plan-create input { box-sizing: border-box; height: 36px; padding: 0 12px; border: 1px dashed #cbd5e1; border-radius: 8px; background: #f8fafc; color: inherit; font: inherit; }
+.plan-create input:focus { outline: none; border-style: solid; border-color: var(--blue); background: #fff; box-shadow: 0 0 0 3px rgba(47, 128, 237, 0.12); }
+.plan-row .text-button { color: #64748b; font-size: 16px; padding: 0 6px; }
+.plan-row .text-button:hover, .plan-row .text-button:focus-visible { color: var(--blue); }
+.plan-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-chips:empty { display: none; }
+.plan-chip { padding: 3px 10px; border: 1px solid #dbe2ea; border-radius: 999px; background: #f8fafc; color: #35536f; font-size: 13px; cursor: pointer; }
+.plan-chip:hover, .plan-chip:focus-visible { border-color: var(--blue); color: var(--blue); }
+#mini-panel .plan-chips { display: none; }
+.plan-group > summary { margin: 10px 0 4px; color: #64748b; font-size: 12px; font-weight: 600; cursor: pointer; }
+.plan-group > summary small { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: #eef2f6; font-weight: 400; }
+.plan-row[draggable="true"] { cursor: grab; }

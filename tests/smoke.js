@@ -102,7 +102,7 @@ async function main() {
     const today = await page.evaluate(() => todayString());
     const createdAt = TEMP_TASK.createdAt;
     const fixture = {
-      schemaVersion: 2, plans: {},
+      schemaVersion: 2, plans: { [today]: [] },
       nodes: [
         TEMP_TASK,
         { id: "dev", kind: "direction", name: "开发实现", parentId: null, order: 2, createdAt },
@@ -639,6 +639,110 @@ async function main() {
       document.querySelector('#entry-form [name="content"]').value === "精简模式快速录入");
     assert.strictEqual(await page.locator("#entry-title").textContent(), "编辑时间片");
     assert.strictEqual(JSON.parse(fs.readFileSync(windowStateFile, "utf8")).mode, "full");
+    const task = (id, parentId, order, fields = {}) =>
+      ({ id, kind: "task", name: id, parentId, order, createdAt, ...fields });
+    const readPlanData = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));
+    fs.writeFileSync(testDataFile, JSON.stringify({
+      schemaVersion: 2, records: [], plans: { "2000-01-01": ["carry"] },
+      nodes: [
+        TEMP_TASK,
+        { id: "dir", kind: "direction", name: "方向", parentId: null, order: 0, createdAt },
+        { id: "first", kind: "project", name: "先", parentId: "dir", order: 0, createdAt },
+        { id: "second", kind: "project", name: "后", parentId: "dir", order: 1, createdAt },
+        { id: "archived", kind: "project", name: "归档", parentId: "dir", order: 2, createdAt, archived: true },
+        task("high-late", "second", 1, { priority: "high", deadline: "2030-02-01" }),
+        task("high-early", "second", 2, { priority: "high", deadline: "2030-01-02" }),
+        task("low-early", "first", 1, { priority: "low", deadline: "2030-01-02" }),
+        task("medium-earliest", "first", 2, { priority: "medium", deadline: "2030-01-01" }),
+        task("floating", null, 1),
+        task("carry", null, 2),
+        task("hidden-archived", "archived", 1),
+        task("hidden-done", null, 3, { done: true }),
+        { id: "unsorted-legacy", kind: "task", name: "未分类", parentId: "first", order: 9, createdAt },
+      ],
+    }));
+    await page.reload();
+    const reminder = page.locator("#message-dialog");
+    await reminder.getByText("上次规划（2000-01-01）还有 1 项没完成，要移到今天的规划吗？").waitFor();
+    await reminder.getByRole("button", { name: "移到今天" }).click();
+    await page.waitForFunction(() => state.plans[todayString()]?.includes("carry"));
+    const planDate = await page.evaluate(() => todayString());
+    assert.deepStrictEqual(readPlanData().plans[planDate], ["carry"]);
+    await page.reload();
+    await page.waitForFunction(() => !loading);
+    assert.strictEqual(await reminder.isVisible(), false);
+
+    await switchView(page, "plan");
+    const pool = page.locator("#plan-pool");
+    const list = page.locator("#plan-list");
+    const poolIds = () => pool.locator(".plan-row").evaluateAll((rows) => rows.map((row) => row.dataset.node));
+    assert.strictEqual(await list.locator(".plan-row").first().getAttribute("data-node"), "task-temp");
+    assert.strictEqual(await list.locator('[data-node="task-temp"] input, [data-node="task-temp"] button').count(), 0);
+    assert.deepStrictEqual(await poolIds(), ["high-early", "high-late", "medium-earliest", "low-early", "floating"]);
+    await page.getByRole("button", { name: "截止日期", exact: true }).click();
+    assert.deepStrictEqual(await poolIds(), ["medium-earliest", "high-early", "low-early", "high-late", "floating"]);
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    const groupSummaries = pool.locator(".plan-group > summary");
+    assert.deepStrictEqual(await groupSummaries.allTextContents(), ["未整理1", "方向 / 先2", "方向 / 后2"]);
+    assert.deepStrictEqual(await poolIds(), ["floating", "medium-earliest", "low-early", "high-early", "high-late"]);
+    // TODO 少时项目分组默认展开，可手动收起，切换排序后恢复默认。
+    assert.strictEqual(await pool.locator(".plan-group:not([open])").count(), 0);
+    await groupSummaries.nth(1).click();
+    assert.strictEqual(await pool.locator(".plan-group:not([open])").count(), 1);
+
+    const high = '[data-node="high-early"]';
+    await pool.locator(high).getByRole("button", { name: "加入今日规划" }).click();
+    await list.locator(high).waitFor();
+    assert.deepStrictEqual(readPlanData().plans[planDate], ["carry", "high-early"]);
+    // 新增时间片上方列出今日规划快捷项，点击即选中对应工作项。
+    await switchView(page, "record");
+    const planChips = page.locator("#entry-plan-chips .plan-chip");
+    assert.deepStrictEqual(await planChips.evaluateAll((items) => items.map((item) => item.dataset.taskId)), ["task-temp", "carry", "high-early"]);
+    assert.deepStrictEqual(await planChips.allTextContents(), ["临时工作", "carry", "方向/后/high-early"]);
+    await planChips.filter({ hasText: "high-early" }).click();
+    assert.strictEqual(await page.evaluate(() => entryTaskPicker.getValue()), "high-early");
+    await switchView(page, "plan");
+    await list.locator(high).getByRole("button", { name: "移出今日规划" }).click();
+    await pool.locator(high).waitFor();
+    assert.deepStrictEqual(readPlanData().plans[planDate], ["carry"]);
+    await page.getByRole("button", { name: "优先级", exact: true }).click();
+    await pool.locator(high).dragTo(page.locator("#plan-target"), { targetPosition: { x: 24, y: 20 } });
+    await list.locator(high).waitFor();
+    assert.deepStrictEqual(readPlanData().plans[planDate], ["carry", "high-early"]);
+    // 规划中的项拖回左列即移出规划。
+    await list.locator(high).dragTo(page.locator("#plan-pool"));
+    await pool.locator(high).waitFor();
+    assert.deepStrictEqual(readPlanData().plans[planDate], ["carry"]);
+    await pool.locator(high).dragTo(page.locator("#plan-target"), { targetPosition: { x: 24, y: 20 } });
+    await list.locator(high).waitFor();
+
+    const rightInput = page.getByRole("textbox", { name: "新建并加入今日规划" });
+    await rightInput.fill("新建规划项");
+    await rightInput.press("Enter");
+    await list.getByText("新建规划项", { exact: true }).waitFor();
+    const created = readPlanData().nodes.find((node) => node.name === "新建规划项");
+    assert.strictEqual(created.parentId, null);
+    assert.deepStrictEqual(readPlanData().plans[planDate], ["carry", "high-early", created.id]);
+    const leftInput = page.getByRole("textbox", { name: "新建 TODO" });
+    await leftInput.fill("新建浮动项");
+    await leftInput.press("Enter");
+    await pool.getByText("新建浮动项", { exact: true }).waitFor();
+    const floating = readPlanData().nodes.find((node) => node.name === "新建浮动项");
+    assert.strictEqual(floating.parentId, null);
+    assert(floating.order < created.order);
+    assert(!readPlanData().plans[planDate].includes(floating.id));
+
+    await list.locator(high).getByRole("checkbox").check();
+    const completedPlan = list.locator("details").filter({ hasText: "已完成（1）" });
+    await completedPlan.locator("summary").waitFor();
+    assert.strictEqual(await completedPlan.getAttribute("open"), null);
+    assert.strictEqual(await completedPlan.locator(high).count(), 1);
+    assert.strictEqual(readPlanData().nodes.find((node) => node.id === "high-early").done, true);
+    await completedPlan.locator("summary").click();
+    await completedPlan.locator(high).getByRole("checkbox").uncheck();
+    await completedPlan.waitFor({ state: "hidden" });
+    await list.locator(high).waitFor();
+    assert.strictEqual(readPlanData().nodes.find((node) => node.id === "high-early").done, undefined);
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();
