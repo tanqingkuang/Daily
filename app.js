@@ -127,7 +127,7 @@ async function saveChanges(changes) {
   if (saving || loading) return false;
   saving = true;
   replacingFile = false;
-  const buttons = document.querySelectorAll(".entry-panel :is(input, textarea, select, button), .quick-record :is(input, button):enabled, #timeline-date, [data-action]");
+  const buttons = document.querySelectorAll(".entry-panel :is(input, textarea, select, button):enabled, .quick-record :is(input, button):enabled, #timeline-date, [data-action]");
   buttons.forEach((button) => { button.disabled = true; });
   setPersistenceStatus("正在保存...");
   const started = performance.now();
@@ -365,7 +365,6 @@ function taskStatus(task) {
   return task.done ? "（已完成）" : "";
 }
 
-let entryTaskPicker;
 
 function createTaskPicker(container, { onChange, getEditTaskId } = {}) {
   container.classList.add("task-picker");
@@ -558,7 +557,7 @@ function taskPickerGroups(editTaskId) {
   const projects = new Map();
   for (const task of state.nodes) {
     if (task.kind !== "task") continue;
-    const status = taskStatus(task);
+    const status = task ? taskStatus(task) : "";
     if (status && task.id !== editTaskId) continue;
     const project = getNode(task.parentId);
     const direction = getNode(project?.parentId);
@@ -578,18 +577,28 @@ function taskPickerGroups(editTaskId) {
   return [...directions.values()].sort(compare(directionTimes));
 }
 
-function renderWorkItemSelect(preferredId) {
+function selectEntryTask(id) {
   const form = document.querySelector("#entry-form");
-  entryTaskPicker ??= createTaskPicker(document.querySelector("#entry-task-picker"), {
-    getEditTaskId: () => state.records.find((record) => record.id === form.elements.recordId.value)?.taskId,
+  form.elements.taskId.value = id;
+  const task = getNode(id);
+  const status = taskStatus(task);
+  document.querySelector("#entry-task-path").textContent =
+    nodePath(id).map((node) => node.name).join("/") + status;
+  document.querySelectorAll("#timeline-tree-rows [data-task-id]").forEach((row) => {
+    row.setAttribute("aria-pressed", String(row.dataset.taskId === id));
   });
-  const chosen = preferredId ?? (entryTaskPicker.getValue() || latestRecord(state.records)?.taskId);
-  entryTaskPicker.refresh();
-  entryTaskPicker.setValue(chosen);
-  renderPlanChips(document.querySelector("#entry-plan-chips"), entryTaskPicker.setValue);
 }
 
-// 新增时间片上方列出今日规划，点一下即填入三段选择框。
+function renderEntryTasks(preferredId) {
+  const { taskId, recordId } = document.querySelector("#entry-form").elements;
+  const task = getNode(preferredId ?? taskId.value);
+  const original = state.records.find((record) => record.id === recordId.value);
+  selectEntryTask(task?.kind === "task" && (!taskStatus(task) || original?.taskId === task.id)
+    ? task.id : "task-temp");
+  renderPlanChips(document.querySelector("#entry-plan-chips"), selectEntryTask);
+}
+
+// 新增时间片上方列出今日规划快捷项。
 function renderPlanChips(chips, choose) {
   const tasks = [getNode("task-temp"), ...(state.plans[todayString()] ?? []).map(getNode)]
     .filter((node) => node?.kind === "task" && !taskStatus(node));
@@ -668,15 +677,219 @@ function renderWorkItems() {
     branch(nodeChildren("direction", null), ROOT);
 }
 
+const timelineSelection = new Set();
+const timelineBranches = new Map();
+const timelineDragType = "application/x-daily-records";
+let timelineDragged = [];
+let timelineHoverTimer;
+let timelineTreeData;
+
+function renderTimelineTree() {
+  const { byRecord } = timelineTreeData;
+  const search = document.querySelector("#timeline-tree-search").value.trim().toLowerCase();
+  const totals = new Map();
+  let floatingMinutes = 0;
+  for (const [record, minutes] of byRecord) {
+    const path = nodePath(record.taskId);
+    if (path.length === 1) floatingMinutes += minutes;
+    for (const node of path) totals.set(node.id, (totals.get(node.id) ?? 0) + minutes);
+  }
+  const visible = (node) => node?.kind === "task" && !taskStatus(node);
+  const duration = (minutes) => minutes ? formatReportDuration(minutes) : "—";
+  const matches = (name) => name.toLowerCase().includes(search);
+  const selectedTask = document.querySelector("#entry-form").elements.taskId.value;
+  const taskRow = (task, name = task.name) =>
+    `<button type="button" class="timeline-tree-row" data-task-id="${escapeHtml(task.id)}" aria-pressed="${task.id === selectedTask}">
+      <span>${escapeHtml(name)}</span><span data-duration>${duration(totals.get(task.id))}</span>
+    </button>`;
+  const branch = (id, kind, name, minutes, children) => {
+    const open = Boolean(search) || (timelineBranches.get(id) ?? (kind !== "project" || minutes > 0));
+    return `<details data-tree-kind="${kind}" data-tree-id="${escapeHtml(id)}"${open ? " open" : ""}>
+      <summary class="timeline-tree-row"><span>${escapeHtml(name)}</span><span data-duration>${duration(minutes)}</span></summary>
+      <div class="timeline-tree-children">${children}</div>
+    </details>`;
+  };
+  const directions = nodeChildren("direction", null).filter((node) => !node.archived).map((direction) => {
+    const projects = nodeChildren("project", direction.id).filter((node) => !node.archived).map((project) => {
+      const parentMatches = matches(direction.name) || matches(project.name);
+      const tasks = nodeChildren("task", project.id).filter(visible)
+        .filter((task) => parentMatches || matches(task.name));
+      return tasks.length || parentMatches
+        ? branch(project.id, "project", project.name, totals.get(project.id), tasks.map((task) => taskRow(task)).join("")) : "";
+    }).join("");
+    return projects || matches(direction.name)
+      ? branch(direction.id, "direction", direction.name, totals.get(direction.id), projects) : "";
+  }).join("");
+  const floating = nodeChildren("task", null).filter(visible)
+    .filter((task) => matches("未整理") || matches(task.name)).map((task) => taskRow(task)).join("");
+  const planned = (state.plans[todayString()] ?? []).map(getNode).filter(visible)
+    .filter((task) => task.id !== "task-temp").map((task) => {
+      const name = nodePath(task.id).map((node) => node.name).join("/");
+      return matches(name) ? taskRow(task, name) : "";
+    }).join("");
+  document.querySelector("#timeline-tree-rows").innerHTML =
+    `<h3>今日规划</h3>${planned}<h3>全部工作项</h3>${directions}
+      ${floating || matches("未整理") ? branch("", "floating", "未整理", floatingMinutes, floating) : ""}`;
+}
+
+function bindTimelineTree() {
+  const layout = document.querySelector("#timeline-layout");
+  const list = document.querySelector("#timeline-list");
+  const splitter = document.querySelector("#timeline-splitter");
+  const toggle = document.querySelector("#timeline-tree-toggle");
+  const aside = document.querySelector("#timeline-side-tree");
+  const search = document.querySelector("#timeline-tree-search");
+  const rows = document.querySelector("#timeline-tree-rows");
+  const key = "daily-timeline-sidetree";
+  let preference;
+  try { preference = JSON.parse(localStorage.getItem(key)); } catch { /* 使用默认布局 */ }
+  let width = Math.max(220, Number(preference?.width) || 280);
+  let open = preference?.open !== false;
+  let resize;
+  function show(visible, size) {
+    aside.hidden = !visible;
+    aside.style.setProperty("--timeline-tree-width", `${size}px`);
+    toggle.textContent = visible ? "›" : "‹";
+    toggle.setAttribute("aria-expanded", String(visible));
+    toggle.setAttribute("aria-label", visible ? "收起工作树" : "展开工作树");
+  }
+  function remember() {
+    localStorage.setItem(key, JSON.stringify({ open, width }));
+    show(open, width);
+  }
+  show(open, width);
+  toggle.onclick = () => { open = !open; remember(); };
+  splitter.onpointerdown = (event) => {
+    if (event.button !== 0 || toggle.contains(event.target)) return;
+    resize = { x: event.clientX, start: aside.getBoundingClientRect().width, pointer: event.pointerId };
+    splitter.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  splitter.onpointermove = (event) => {
+    if (resize?.pointer !== event.pointerId) return;
+    resize.raw = resize.start + resize.x - event.clientX;
+    show(resize.raw > 0, Math.max(220, Math.min(resize.raw, layout.clientWidth / 2)));
+  };
+  splitter.onpointerup = (event) => {
+    if (resize?.pointer !== event.pointerId) return;
+    if (resize.raw !== undefined) {
+      open = resize.raw >= 120;
+      if (open) width = aside.getBoundingClientRect().width;
+      remember();
+    }
+    resize = null;
+  };
+  splitter.onlostpointercapture = () => { resize = null; show(open, width); };
+
+  search.oninput = () => { clearHover(); renderTimelineTree(); };
+  rows.onclick = (event) => {
+    const task = event.target.closest("[data-task-id]");
+    if (task && !saving && !loading) selectEntryTask(task.dataset.taskId);
+    const summary = event.target.closest("summary");
+    if (!summary) return;
+    if (search.value.trim()) { event.preventDefault(); return; }
+    const branch = summary.parentElement;
+    timelineBranches.set(branch.dataset.treeId, !branch.open);
+  };
+
+  list.addEventListener("click", (event) => {
+    const block = event.target.closest("[data-record-id]");
+    if (!block || saving || loading) return;
+    if (event.ctrlKey || event.metaKey) {
+      event.stopPropagation();
+      const id = block.dataset.recordId;
+      if (timelineSelection.has(id)) timelineSelection.delete(id);
+      else timelineSelection.add(id);
+      block.classList.toggle("calendar-selected", timelineSelection.has(id));
+      return;
+    }
+    timelineSelection.clear();
+    list.querySelectorAll(".calendar-selected").forEach((row) => row.classList.remove("calendar-selected"));
+    editRecord(block.dataset.recordId);
+  });
+  list.ondragstart = (event) => {
+    const block = event.target.closest("[data-record-id]");
+    if (!block || saving || loading) { event.preventDefault(); return; }
+    const id = block.dataset.recordId;
+    const ids = timelineSelection.has(id) ? [...timelineSelection] : [id];
+    timelineDragged = timelineTreeData.records.filter((record) => ids.includes(record.id));
+    event.dataTransfer.setData(timelineDragType, JSON.stringify(timelineDragged.map((record) => record.id)));
+    event.dataTransfer.effectAllowed = "move";
+  };
+  let hovered;
+  let originalDuration;
+  function clearHover() {
+    clearTimeout(timelineHoverTimer);
+    if (hovered?.matches("[data-task-id]")) {
+      hovered.classList.remove("timeline-drop-target");
+      hovered.querySelector("[data-duration]").textContent = originalDuration;
+    }
+    hovered = null;
+  }
+  list.ondragend = () => { timelineDragged = []; clearHover(); };
+  rows.ondragover = (event) => {
+    if (saving || loading || !timelineDragged.length || !event.dataTransfer.types.includes(timelineDragType)) return;
+    const row = event.target.closest(".timeline-tree-row");
+    if (row?.matches("[data-task-id]")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    }
+    if (row === hovered) return;
+    clearHover();
+    hovered = row;
+    if (row?.matches("[data-task-id]")) {
+      const duration = row.querySelector("[data-duration]");
+      originalDuration = duration.textContent;
+      duration.textContent = "+" + formatDetailedDuration(timelineDragged.reduce((sum, record) => sum + recordMinutes(record), 0));
+      row.classList.add("timeline-drop-target");
+    } else if (row?.parentElement.matches('details[data-tree-kind="project"]:not([open])')) {
+      const branch = row.parentElement;
+      timelineHoverTimer = setTimeout(() => {
+        branch.open = true;
+        timelineBranches.set(branch.dataset.treeId, true);
+      }, 600);
+    }
+  };
+  rows.ondragleave = (event) => {
+    if (hovered?.contains(event.target) && !hovered.contains(event.relatedTarget)) clearHover();
+  };
+  rows.ondrop = async (event) => {
+    const taskId = event.target.closest("[data-task-id]")?.dataset.taskId;
+    clearHover();
+    if (!taskId || saving || loading || !timelineDragged.length ||
+        !event.dataTransfer.types.includes(timelineDragType)) return;
+    event.preventDefault();
+    const ids = timelineDragged.map((record) => record.id);
+    if (event.dataTransfer.getData(timelineDragType) !== JSON.stringify(ids)) return;
+    const changed = new Set(timelineDragged.filter((record) => record.taskId !== taskId));
+    timelineDragged = [];
+    if (changed.size && await saveChanges({
+      records: state.records.map((record) => changed.has(record) ? { ...record, taskId } : record),
+    })) {
+      const form = document.querySelector("#entry-form");
+      const previous = [...changed].find((record) => record.id === form.elements.recordId.value);
+      if (previous?.taskId === form.elements.taskId.value) selectEntryTask(taskId);
+      refreshUi({ recordsOnly: true });
+    }
+  };
+}
+
 function renderTimeline() {
   const date = document.querySelector("#timeline-date").value || todayString();
   const list = document.querySelector("#timeline-list");
   const records = state.records.filter((record) => record.date === date);
+  const form = document.querySelector("#entry-form");
+  if (form.elements.recordId.value && !records.some((record) => record.id === form.elements.recordId.value)) resetEntryForm();
   const blocks = records.map((record) => {
     const start = timeMinute(record.start);
     return { record, start, end: Math.max(start, timeMinute(record.end)) };
   }).sort((a, b) => a.start - b.start);
   const { total, byRecord } = allocateMinutes(records);
+  timelineSelection.clear();
+  timelineDragged = [];
+  clearTimeout(timelineHoverTimer);
+  timelineTreeData = { records, byRecord };
+  renderTimelineTree();
   const first = blocks[0]?.start ?? 0;
   const last = blocks.reduce((end, block) => Math.max(end, block.end), first);
   document.querySelector("#timeline-summary").textContent =
@@ -754,13 +967,12 @@ function renderTimeline() {
       return cluster.map(({ record, start, end, column }) => {
         const id = escapeHtml(record.id);
         const title = escapeHtml([pathLabel(record.taskId), record.content, record.note].filter(Boolean).join("\n"));
-        return `<article class="calendar-record" data-record-id="${id}" style="top:${position(start)}px;
+        return `<article class="calendar-record${record.id === form.elements.recordId.value ? " calendar-editing" : ""}" data-record-id="${id}" style="top:${position(start)}px;
           height:${(end - start) * 1.6}px;left:${column * width}%;width:${width}%">
-          <button type="button" class="calendar-edit" data-action="edit-record" data-id="${id}" title="${title}">
+          <button type="button" draggable="true" class="calendar-edit" data-action="edit-record" data-id="${id}" title="${title}">
             <strong>${escapeHtml(record.start)}–${escapeHtml(record.end)}</strong>
             <span>${escapeHtml(getNode(record.taskId).name)} · ${escapeHtml(record.content.split(/\r?\n/, 1)[0])}</span>
           </button>
-          <button type="button" class="calendar-delete" data-action="delete-record" data-id="${id}" aria-label="删除时间片">×</button>
         </article>`;
       }).join("");
     }).join("");
@@ -775,37 +987,6 @@ function renderTimeline() {
     ${entries.join("")}
     <div class="calendar-overlay">${ticks}${gaps}</div>
   </div></div>`;
-}
-
-function renderMiniTimeline() {
-  const list = document.querySelector("#record-mini-timeline");
-  if (!list) return;
-  const duration = document.querySelector("#record-mini-timeline-duration");
-  const selectedDate = document.querySelector("#timeline-date").value || todayString();
-  const dayRecords = state.records
-    .filter((record) => record.date === selectedDate)
-    .sort((a, b) => a.start.localeCompare(b.start));
-  const totalMinutes = allocateMinutes(dayRecords).total;
-
-  if (duration) {
-    duration.textContent = formatDetailedDuration(totalMinutes);
-  }
-
-  if (dayRecords.length === 0) {
-    list.innerHTML = `<div class="mini-timeline-empty">这一天还没有记录。</div>`;
-    return;
-  }
-
-  list.innerHTML = dayRecords
-    .map((record) => {
-      return `
-        <div class="mini-timeline-item" title="${escapeHtml(record.content)}">
-          <span class="mini-time">${escapeHtml(record.start)}-${escapeHtml(record.end)}</span>
-          <span class="mini-name">${escapeHtml(pathLabel(record.taskId))}</span>
-        </div>
-      `;
-    })
-    .join("");
 }
 
 function reportPath(taskId) {
@@ -834,41 +1015,11 @@ function byMinutes(groups) {
   return [...groups.values()].sort((a, b) => b.minutes - a.minutes);
 }
 
-function getTypeStats(records) {
-  return byMinutes(groupRecords(records)).map((group, index) => ({
-    type: group.name, minutes: group.minutes, color: TYPE_COLORS[index % TYPE_COLORS.length],
-  }));
-}
-
 function getFilteredStatsRecords(records) {
   return records.filter((record) => {
     const [direction, project] = reportPath(record.taskId);
     return !statsFilters.excludedTypes.has(direction.id) && !statsFilters.excludedWorkItems.has(project.id);
   });
-}
-
-function updateSummary() {
-  const today = document.querySelector("#timeline-date").value || todayString();
-  const dayRecords = state.records.filter((record) => record.date === today);
-  const totalMinutes = allocateMinutes(dayRecords).total;
-  const typeStats = getTypeStats(dayRecords);
-
-  document.querySelector(".eyebrow").textContent = formatLongDate(today);
-  document.querySelector("#today-record-count").textContent = `${dayRecords.length} 个时间片`;
-  document.querySelector("#total-hours").textContent = formatReportDuration(totalMinutes);
-  document.querySelector("#today-main-type").textContent = typeStats[0]?.type ?? "-";
-  document.querySelector("#today-note-count").textContent = `${dayRecords.filter((record) => record.note).length} 项`;
-
-  const chart = document.querySelector("#today-mini-chart");
-  const legend = document.querySelector("#today-legend");
-  chart.innerHTML = totalMinutes
-    ? typeStats
-        .map((item) => `<span style="--w: ${(item.minutes / totalMinutes) * 100}%; --c: ${item.color}"></span>`)
-        .join("")
-    : `<span style="--w: 100%; --c: #e5e7eb"></span>`;
-  legend.innerHTML = typeStats
-    .map((item) => `<span><b style="background:${item.color}"></b>${escapeHtml(item.type)}</span>`)
-    .join("");
 }
 
 function renderStats() {
@@ -929,7 +1080,6 @@ function buildExportMarkdown() {
 
 // 只在数据变化后首次打开对应页面时重建列表。
 const viewRenderers = {
-  record: renderMiniTimeline,
   plan: renderPlan,
   timeline: renderTimeline,
   stats: renderStats,
@@ -945,8 +1095,8 @@ function renderCurrentView() {
 }
 
 function refreshUi({ recordsOnly = false } = {}) {
-  if (!recordsOnly) renderWorkItemSelect();
-  updateSummary();
+  if (!recordsOnly) renderEntryTasks();
+  document.querySelector(".eyebrow").textContent = formatLongDate(document.querySelector("#timeline-date").value || todayString());
   Object.keys(viewRenderers).forEach((name) => dirtyViews.add(name));
   renderCurrentView();
 }
@@ -966,17 +1116,18 @@ function resetEntryForm(defaultStart) {
   form.reset();
   form.elements.recordId.value = "";
   form.elements.date.value = document.querySelector("#timeline-date").value || todayString();
-  renderWorkItemSelect(latestRecord(state.records)?.taskId ?? "task-temp");
+  renderEntryTasks(latestRecord(state.records)?.taskId ?? "task-temp");
   form.elements.start.value = defaultStart || "09:30";
   form.elements.end.value = "10:45";
   document.querySelector("#entry-title").textContent = "新增时间片";
-  document.querySelector("#entry-submit-label").textContent = "保存时间片";
+  document.querySelector("#entry-delete").disabled = true;
+  document.querySelector(".calendar-editing")?.classList.remove("calendar-editing");
 }
 
 function fillForm(entry) {
   const form = document.querySelector("#entry-form");
   form.elements.date.value = entry.date ?? document.querySelector("#timeline-date").value;
-  renderWorkItemSelect(entry.taskId);
+  selectEntryTask(entry.taskId);
   form.elements.content.value = entry.content;
   form.elements.note.value = entry.note;
   form.elements.start.value = entry.start;
@@ -989,13 +1140,18 @@ function editRecord(id) {
   document.querySelector("#entry-form").elements.recordId.value = id;
   fillForm(record);
   document.querySelector("#entry-title").textContent = "编辑时间片";
-  document.querySelector("#entry-submit-label").textContent = "保存修改";
-  switchView("record");
+  document.querySelector("#entry-delete").disabled = false;
+  switchView("timeline");
+  document.querySelector("#timeline-list").querySelectorAll("[data-record-id]").forEach((block) => {
+    block.classList.toggle("calendar-editing", block.dataset.recordId === id);
+  });
 }
 
 async function deleteRecord(id) {
+  if (!id || saving || loading) return;
   if (!(await showMessage("确认删除这个时间片？", true))) return;
   if (!(await saveChanges({ records: state.records.filter((record) => record.id !== id) }))) return;
+  resetEntryForm();
   refreshUi({ recordsOnly: true });
 }
 
@@ -1033,7 +1189,7 @@ async function saveRecord({ recordId: id, date, taskId, content, note, start, en
   const error = !date ? "请选择记录日期。"
     : task?.kind !== "task" || (taskStatus(task) && task.id !== original?.taskId) ? "请选择可用的工作项。"
     : !quick && !content.trim() ? "请填写工作内容。"
-    : quick && !start ? "请填写有效的开始时间。"
+    : quick && !start ? "今天还没有记录，没有可接续的时间，请先填写开始时间。"
     : !start || !end ? "请填写有效的时间，例如 9:00、09:00 或 9:5。"
     : start >= end ? (quick ? "开始时间需早于当前时间。" : "结束时间需晚于开始时间。")
     : "";
@@ -1084,7 +1240,8 @@ function bindQuickRecord(form) {
     toggle.hidden = !last || !start.hidden;
     toggle.textContent = last?.end ?? "";
     toggle.setAttribute("aria-expanded", String(!start.hidden));
-    const from = start.hidden ? last.end : normalizeTime(start.value);
+    // 展开后留空时仍按接续上一条计算。
+    const from = normalizeTime(start.hidden ? "" : start.value) || last?.end;
     const end = clockTime(now);
     const minutes = from ? minutesBetween(from, end) : null;
     duration.textContent = minutes === null || minutes <= 0 ? "→ 现在" : `→ 现在 · 共 ${formatDetailedDuration(minutes)}`;
@@ -1122,7 +1279,7 @@ function bindQuickRecord(form) {
     updateTime(now);
     const record = await saveRecord({
       date, taskId: picker.getValue(), content: content.value, note: "",
-      start: start.hidden ? toggle.textContent : start.value, end: clockTime(now),
+      start: (!start.hidden && start.value) || toggle.textContent, end: clockTime(now),
     }, true);
     if (!record) return;
     content.value = "";
@@ -1131,6 +1288,7 @@ function bindQuickRecord(form) {
     if (isMini) refreshMini();
     else {
       document.querySelector("#timeline-date").value = date;
+      document.querySelector("#entry-form").elements.date.value = date;
       refreshUi({ recordsOnly: true });
     }
     updateTime();
@@ -1146,31 +1304,70 @@ function bindQuickRecord(form) {
   tick();
   return {
     choose, refresh,
-    hasDraft: () => Boolean(content.value || !start.hidden || form.querySelector('[aria-expanded="true"][role="combobox"]')),
   };
 }
 
-// 聚焦的时间输入框上滚轮加减：光标在冒号前调小时，否则调分钟。
+// 聚焦的时间输入框上滚轮加减：文本框按光标在冒号前后、time 输入框按鼠标位于小时段或分钟段，调小时或分钟。
 document.addEventListener("wheel", (event) => {
   const input = event.target.closest?.('input[name="start"], input[name="end"]');
   if (!input || input !== document.activeElement) return;
   event.preventDefault();
   const [h, m] = (normalizeTime(input.value) || clockTime(new Date())).split(":").map(Number);
   const colon = input.value.indexOf(":");
-  const hourPart = colon >= 0 && (input.selectionStart ?? 99) <= colon;
+  const style = getComputedStyle(input);
+  const hourPart = input.type === "time"
+    ? event.offsetX < parseFloat(style.paddingLeft) + parseFloat(style.fontSize) * 1.3
+    : colon >= 0 && (input.selectionStart ?? 99) <= colon;
   const total = (h * 60 + m + Math.sign(-event.deltaY) * (hourPart ? 60 : 1) + 1440) % 1440;
   input.value = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-  input.setSelectionRange(hourPart ? 0 : 3, hourPart ? 2 : 5);
+  if (input.type !== "time") input.setSelectionRange(hourPart ? 0 : 3, hourPart ? 2 : 5);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }, { passive: false });
 
 function bindEntryForm() {
-  document.querySelector("#cancel-entry-edit").addEventListener("click", () => resetEntryForm());
+  const form = document.querySelector("#entry-form");
+  const date = document.querySelector("#timeline-date");
+  const view = document.querySelector("#timeline-view");
+  const cancelEdit = () => {
+    if (!saving && form.elements.recordId.value) resetEntryForm();
+  };
+  document.querySelector("#entry-delete").onclick = () => deleteRecord(form.elements.recordId.value);
+  view.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-record-id], #entry-form, #timeline-side-tree, #timeline-splitter, #timeline-form-splitter, #timeline-date")) cancelEdit();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && view.classList.contains("active") && !document.querySelector("dialog[open]")) cancelEdit();
+  });
+  form.elements.date.addEventListener("change", () => {
+    if (!form.elements.date.value) return;
+    date.value = form.elements.date.value;
+    refreshUi({ recordsOnly: true });
+  });
 
-  document.querySelector("#entry-form").addEventListener("submit", async (event) => {
+  const splitter = document.querySelector("#timeline-form-splitter");
+  const main = document.querySelector("#timeline-main");
+  const key = "daily-timeline-form-height";
+  const height = Number(localStorage.getItem(key));
+  if (height > 0) main.style.setProperty("--entry-height", `${height}px`);
+  let resize;
+  splitter.onpointerdown = (event) => {
+    if (event.button !== 0) return;
+    resize = { y: event.clientY, height: form.offsetHeight };
+    splitter.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  splitter.onpointermove = (event) => {
+    if (!resize || !splitter.hasPointerCapture(event.pointerId)) return;
+    main.style.setProperty("--entry-height", `${resize.height + resize.y - event.clientY}px`);
+  };
+  splitter.onpointerup = () => {
+    if (resize) localStorage.setItem(key, String(form.offsetHeight));
+  };
+  splitter.onlostpointercapture = () => { resize = null; };
+
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (saving || loading) return;
-    const form = event.currentTarget;
     const formData = new FormData(form);
     const id = formData.get("recordId");
     const nextRecord = await saveRecord(Object.fromEntries(formData));
@@ -1179,10 +1376,6 @@ function bindEntryForm() {
     // 新增成功后，把结束时间同步为下一条的开始时间，下次只需改结束时间
     resetEntryForm(id ? undefined : nextRecord.end);
     refreshUi({ recordsOnly: true });
-    // 编辑已有记录后回到时间线；新增后留在记录页，便于连续录入
-    if (id) {
-      switchView("timeline");
-    }
   });
 
 }
@@ -1728,6 +1921,7 @@ function bindEvents() {
   bindEntryForm();
 
   bindTree();
+  bindTimelineTree();
 
   document.querySelector("#timeline-date").addEventListener("change", () => {
     resetEntryForm();
@@ -1763,16 +1957,13 @@ function bindEvents() {
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
     if (!button || saving) return;
-    const { action, id } = button.dataset;
-    if (action === "edit-record") editRecord(id);
-    if (action === "delete-record") await deleteRecord(id);
+    const { action } = button.dataset;
     if (action === "fill-gap") {
       const { date, start, end } = button.dataset;
       resetEntryForm(start);
       const form = document.querySelector("#entry-form");
       form.elements.date.value = date;
       form.elements.end.value = end;
-      switchView("record");
       form.elements.content.focus();
     }
   });
@@ -1910,8 +2101,9 @@ function bindMini() {
   // 主进程按真实光标位置判断：光标离开小窗满 1 秒后每秒通知一次。
   // 不依赖 DOM 的 pointerleave：窗口展开后若光标没在新区域里移动过，离开时收不到该事件。
   dailyWindow.onCursorLeft(() => {
-    if (!panel.hidden && !form.querySelector("input:focus, select:focus, textarea:focus") &&
-        !document.querySelector("#message-dialog").open && !saving && !quickRecord.hasDraft()) setExpanded(false);
+    // 只看鼠标是否离开：已填内容会保留。例外：开始时间框获得焦点时（系统时间选择弹层会伸出小窗外）、下拉列表展开、弹窗或保存中。
+    if (!panel.hidden && !form.querySelector('[name="start"]:focus, [aria-expanded="true"][role="combobox"]') &&
+        !document.querySelector("#message-dialog").open && !saving) setExpanded(false);
   });
   document.querySelector("#mini-full").addEventListener("click", () => returnFull());
   panel.addEventListener("keydown", (event) => {
@@ -1961,7 +2153,7 @@ async function refreshFromStorage() {
         document.querySelector("#timeline-date").value =
           state.records.find((record) => record.id === pendingRecordId)?.date ?? todayString();
       }
-      if (!hasLoaded) resetEntryForm();
+      if (!hasLoaded || pendingRecordId) resetEntryForm();
       refreshUi();
       if (pendingRecordId) {
         editRecord(pendingRecordId);

@@ -317,18 +317,7 @@ button {
   display: block;
 }
 
-.workspace-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 20px;
-}
-
-.stacked-grid {
-  align-items: start;
-}
-
 .entry-panel,
-.day-summary,
 .stat-panel {
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -360,16 +349,9 @@ button {
   margin-bottom: 12px;
 }
 
-.panel-header.compact span,
-.status-pill {
+.panel-header.compact span {
   color: var(--muted);
   font-size: 12px;
-}
-
-.status-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--surface-soft);
 }
 
 .field-grid {
@@ -505,34 +487,6 @@ button {
   outline: none;
 }
 
-.day-summary {
-  align-self: start;
-  padding: 18px;
-}
-
-.metric-stack {
-  display: grid;
-  gap: 8px;
-}
-
-.metric-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 42px;
-  border-bottom: 1px solid var(--line);
-}
-
-.metric-row span {
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.metric-row strong {
-  font-size: 16px;
-}
-
 .item-actions {
   display: flex;
   align-items: center;
@@ -544,102 +498,6 @@ button {
   margin-right: auto;
   color: var(--muted);
   font-size: 12px;
-}
-
-.mini-chart {
-  display: flex;
-  height: 14px;
-  margin-top: 18px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: #e5e7eb;
-}
-
-.mini-chart span {
-  width: var(--w);
-  background: var(--c);
-}
-
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  margin-top: 12px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.legend b {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 99px;
-}
-
-.mini-timeline-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.mini-timeline-head strong {
-  color: var(--ink);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.mini-timeline {
-  display: grid;
-  gap: 4px;
-  margin-top: 10px;
-}
-
-.mini-timeline-item {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: #f7fbff;
-  font-size: 12px;
-}
-
-.mini-timeline-item .mini-time {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.mini-timeline-item .mini-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mini-timeline-empty {
-  margin-top: 10px;
-  padding: 12px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
 }
 
 .blue {
@@ -1011,7 +869,6 @@ th {
     display: none;
   }
 
-  .workspace-grid,
   .stats-grid {
     grid-template-columns: 1fr;
   }
@@ -1504,8 +1361,7 @@ body.mini-mode {
   z-index: 2;
 }
 
-.calendar-edit,
-.calendar-delete {
+.calendar-edit {
   border: 0;
   background: transparent;
   color: inherit;
@@ -1533,11 +1389,6 @@ body.mini-mode {
   white-space: nowrap;
 }
 
-.calendar-delete {
-  align-self: flex-start;
-  padding: 2px 5px;
-}
-
 .calendar-gap {
   inset-inline: 0;
   box-sizing: border-box;
@@ -1555,3 +1406,239 @@ body.mini-mode {
 
 
 .calendar-gap:hover { background: #f1f5f9; color: #475569; }
+
+#timeline-layout {
+  display: flex;
+  align-items: flex-start;
+}
+
+#timeline-list {
+  flex: 1;
+  min-width: 0;
+}
+
+#timeline-splitter {
+  position: relative;
+  z-index: 4;
+  align-self: stretch;
+  flex: 0 0 6px;
+  min-height: 48px;
+  background: #e2e8f0;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+#timeline-splitter:hover,
+#timeline-splitter:active {
+  background: #93c5fd;
+}
+
+#timeline-tree-toggle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: #cbd5e1;
+  color: #334155;
+  cursor: pointer;
+}
+
+#timeline-side-tree {
+  flex: none;
+  box-sizing: border-box;
+  width: min(max(220px, var(--timeline-tree-width)), 50%);
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+
+#timeline-tree-search {
+  width: 100%;
+  margin-top: 8px;
+}
+
+#timeline-tree-rows h3 {
+  margin: 14px 0 4px;
+  font-size: 0.9rem;
+  color: #64748b;
+}
+
+.timeline-tree-children {
+  padding-left: 12px;
+}
+
+.timeline-tree-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 4px;
+}
+
+summary.timeline-tree-row {
+  cursor: pointer;
+}
+
+summary.timeline-tree-row::before {
+  content: "▸";
+}
+
+details[open] > summary.timeline-tree-row::before {
+  content: "▾";
+}
+
+.timeline-tree-row > span:first-of-type {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.timeline-tree-row [data-duration] {
+  flex: none;
+  color: #475569;
+}
+
+.timeline-tree-row.timeline-drop-target {
+  outline: 1px dashed #2563eb;
+  background: #dbeafe;
+}
+
+.calendar-record.calendar-selected {
+  z-index: 2;
+  outline: 3px solid #2563eb;
+  outline-offset: -3px;
+}
+
+.calendar-selected .calendar-edit {
+  box-shadow: inset 0 0 0 3px #2563eb;
+}
+
+
+.main:has(#timeline-view.active) {
+  box-sizing: border-box;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.main:has(#timeline-view.active) > .topbar {
+  display: none;
+}
+
+#timeline-view.active {
+  flex: 1;
+  min-height: 0;
+}
+
+#timeline-layout {
+  height: 100%;
+  align-items: stretch;
+}
+
+#timeline-main {
+  display: grid;
+  grid-template-rows: minmax(min(200px, 48%), 1fr) 8px clamp(min(180px, 45%), var(--entry-height, 42%), calc(100% - min(200px, 48%) - 8px));
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+#timeline-upper,
+#timeline-side-tree {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#timeline-side-tree {
+  max-height: none;
+  overflow: hidden;
+}
+
+#timeline-side-tree[hidden] {
+  display: none;
+}
+
+#timeline-upper > .section-head {
+  margin-bottom: 8px;
+}
+
+#timeline-list,
+#entry-form,
+#timeline-tree-rows {
+  min-height: 0;
+  overflow: auto;
+}
+
+#timeline-list {
+  display: flex;
+  flex-direction: column;
+}
+
+#timeline-list > .calendar-scroll {
+  overflow: auto;
+}
+
+#timeline-form-splitter {
+  background: #e2e8f0;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+#timeline-form-splitter:hover,
+#timeline-form-splitter:active {
+  background: #94a3b8;
+}
+
+#entry-form {
+  padding: 12px;
+}
+
+#entry-form .panel-header {
+  margin-bottom: 8px;
+}
+
+#entry-form .field-grid {
+  gap: 8px;
+}
+
+#entry-form textarea {
+  min-height: 48px;
+}
+
+#entry-form .form-actions {
+  margin-top: 8px;
+}
+
+#entry-delete:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+button.timeline-tree-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.timeline-tree-row[aria-pressed="true"] {
+  background: #dbeafe;
+}
+
+.calendar-record.calendar-editing {
+  z-index: 3;
+  outline: 3px solid #f97316;
+  outline-offset: -3px;
+}
+/* 编辑模式下删除按钮要一眼可辨；新增模式置灰。 */
+#entry-delete:not(:disabled) { color: #dc2626; border: 1px solid #fca5a5; background: #fff; }
+#entry-delete:disabled { opacity: 0.45; cursor: not-allowed; }

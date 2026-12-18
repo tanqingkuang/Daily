@@ -20,28 +20,24 @@
           <div>
             <div class="brand-title-row">
               <h1>每日工作</h1>
-              <span class="version-badge">V1.1.4</span>
+              <span class="version-badge">V1.1.5</span>
             </div>
             <p>时间记录与统计</p>
           </div>
         </div>
 
         <nav class="nav-list" aria-label="主要导航">
-          <button class="nav-item active" type="button" data-view="record">
-            <i data-lucide="square-pen"></i>
-            <span>新增时间片</span>
+          <button class="nav-item" type="button" data-view="work-items">
+            <i data-lucide="folder-kanban"></i>
+            <span>工作树</span>
           </button>
           <button class="nav-item" type="button" data-view="plan">
             <i data-lucide="calendar-days" aria-hidden="true"></i>
             <span>今日规划</span>
           </button>
-          <button class="nav-item" type="button" data-view="work-items">
-            <i data-lucide="folder-kanban"></i>
-            <span>工作树</span>
-          </button>
-          <button class="nav-item" type="button" data-view="timeline">
+          <button class="nav-item active" type="button" data-view="timeline">
             <i data-lucide="list-todo"></i>
-            <span>时间线</span>
+            <span>时间管理</span>
           </button>
           <button class="nav-item" type="button" data-view="stats">
             <i data-lucide="chart-no-axes-column"></i>
@@ -66,95 +62,6 @@
           </div>
         </header>
 
-        <section class="view active" id="record-view" aria-label="新增时间片">
-          <div class="workspace-grid">
-            <form class="entry-panel" id="entry-form">
-              <input type="hidden" name="recordId" />
-              <div class="panel-header">
-                <div>
-                  <h3 id="entry-title">新增时间片</h3>
-                  <p>完成一项工作后填写，提交后会出现在右侧当日时间线。</p>
-                </div>
-                <span class="status-pill">草稿</span>
-              </div>
-
-              <div class="field-grid">
-                <div class="field wide">
-                  <span>工作项</span>
-                  <div id="entry-plan-chips" class="plan-chips" aria-label="今日规划快捷选择"></div>
-                  <div id="entry-task-picker"></div>
-                </div>
-
-                <div class="time-row wide with-date">
-                  <label class="field">
-                    <span>日期</span>
-                    <input name="date" type="date" />
-                  </label>
-
-                  <label class="field">
-                    <span>开始时间</span>
-                    <input name="start" type="text" inputmode="numeric" placeholder="9:00 或 09:00" value="09:30" />
-                  </label>
-
-                  <label class="field">
-                    <span>结束时间</span>
-                    <input name="end" type="text" inputmode="numeric" placeholder="10:45 或 10:5" value="10:45" />
-                  </label>
-                </div>
-
-                <label class="field wide">
-                  <span>工作内容</span>
-                  <textarea name="content" rows="4" placeholder="记录这次完成的具体工作内容"></textarea>
-                </label>
-
-                <label class="field wide">
-                  <span>备注</span>
-                  <textarea name="note" rows="3" placeholder="可选：补充背景、结果、待跟进事项"></textarea>
-                </label>
-              </div>
-
-              <div class="form-actions">
-                <button class="secondary-button" type="button" id="cancel-entry-edit">
-                  <i data-lucide="x"></i>
-                  <span>取消编辑</span>
-                </button>
-                <button class="primary-button" type="submit">
-                  <i data-lucide="plus"></i>
-                  <span id="entry-submit-label">保存时间片</span>
-                </button>
-              </div>
-            </form>
-
-            <aside class="day-summary">
-              <div class="panel-header compact">
-                <h3>今日概览</h3>
-                <span id="today-record-count">0 个时间片</span>
-              </div>
-              <div class="metric-stack">
-                <div class="metric-row">
-                  <span>总记录时长</span>
-                  <strong id="total-hours">0min</strong>
-                </div>
-                <div class="metric-row">
-                  <span>主要方向</span>
-                  <strong id="today-main-type">-</strong>
-                </div>
-                <div class="metric-row">
-                  <span>有备注的时间片</span>
-                  <strong id="today-note-count">0 项</strong>
-                </div>
-              </div>
-              <div class="mini-chart" id="today-mini-chart" aria-label="方向占比示意图"></div>
-              <div class="legend" id="today-legend"></div>
-              <div class="mini-timeline-head">
-                <span>当日时间线</span>
-                <strong id="record-mini-timeline-duration">0min</strong>
-              </div>
-              <div class="mini-timeline" id="record-mini-timeline" aria-label="当日时间线"></div>
-            </aside>
-          </div>
-        </section>
-
         <section class="view" id="plan-view" aria-label="今日规划">
           <div class="plan-columns">
             <section class="plan-card" aria-labelledby="todo-heading">
@@ -171,7 +78,7 @@
             </section>
             <section class="plan-card" id="plan-target" aria-labelledby="plan-heading">
               <h2 id="plan-heading">今日规划</h2>
-              
+
               <form class="plan-create" data-join-plan>
                 <input name="name" aria-label="新建并加入今日规划" placeholder="+ 新建并加入今日规划" required />
               </form>
@@ -227,18 +134,78 @@
           </dialog>
         </section>
 
-        <section class="view" id="timeline-view" aria-label="时间线">
-          <div class="section-head">
-            <div>
-              <h3>时间线</h3>
-              <p id="timeline-summary"></p>
+        <section class="view active" id="timeline-view" aria-label="时间管理">
+          <div id="timeline-layout">
+            <div id="timeline-main">
+              <div id="timeline-upper">
+                <div class="section-head">
+                  <div>
+                    <h3>时间线</h3>
+                    <p id="timeline-summary"></p>
+                  </div>
+                  <label class="date-filter">
+                    <i data-lucide="calendar-days"></i>
+                    <input type="date" id="timeline-date" aria-label="时间线日期" />
+                  </label>
+                </div>
+                <div id="timeline-list"></div>
+              </div>
+              <div id="timeline-form-splitter" role="separator" aria-orientation="horizontal" aria-label="调整时间线与表单高度"></div>
+              <form class="entry-panel" id="entry-form">
+                <input type="hidden" name="recordId" />
+                <div class="panel-header"><h3 id="entry-title">新增时间片</h3></div>
+
+                <div class="field-grid">
+                  <div class="field wide">
+                    <span>工作项</span>
+                    <div><strong id="entry-task-path"></strong> <small>在右侧工作树里单击更换</small></div>
+                    <div id="entry-plan-chips" class="plan-chips" aria-label="今日规划快捷选择"></div>
+                    <input type="hidden" name="taskId" />
+                  </div>
+
+                  <div class="time-row wide with-date">
+                    <label class="field">
+                      <span>日期</span>
+                      <input name="date" type="date" />
+                    </label>
+
+                    <label class="field">
+                      <span>开始时间</span>
+                      <input name="start" type="text" inputmode="numeric" placeholder="9:00 或 09:00" value="09:30" />
+                    </label>
+
+                    <label class="field">
+                      <span>结束时间</span>
+                      <input name="end" type="text" inputmode="numeric" placeholder="10:45 或 10:5" value="10:45" />
+                    </label>
+                  </div>
+
+                  <label class="field">
+                    <span>工作内容</span>
+                    <textarea name="content" rows="2" placeholder="记录这次完成的具体工作内容"></textarea>
+                  </label>
+
+                  <label class="field">
+                    <span>备注</span>
+                    <textarea name="note" rows="2" placeholder="可选：补充背景、结果、待跟进事项"></textarea>
+                  </label>
+                </div>
+
+                <div class="form-actions">
+                  <button class="secondary-button" type="button" id="entry-delete" disabled>删除</button>
+                  <button class="primary-button" type="submit">保存</button>
+                </div>
+              </form>
             </div>
-            <label class="date-filter">
-              <i data-lucide="calendar-days"></i>
-              <input type="date" id="timeline-date" />
-            </label>
+            <div id="timeline-splitter">
+              <button type="button" id="timeline-tree-toggle" aria-controls="timeline-side-tree" aria-expanded="true" aria-label="收起工作树">›</button>
+            </div>
+            <aside id="timeline-side-tree" aria-label="工作树">
+              <strong>工作树</strong>
+              <input id="timeline-tree-search" type="search" aria-label="搜索方向、项目或工作项" placeholder="搜索方向 / 项目 / 工作项">
+              <div id="timeline-tree-rows"></div>
+            </aside>
           </div>
-          <div id="timeline-list"></div>
         </section>
 
         <section class="view" id="stats-view" aria-label="统计分析">
@@ -335,7 +302,7 @@
       <div class="quick-picker"></div>
       <div class="quick-time">
         <button type="button" class="text-button" data-quick-start title="开始时间，点击修改" hidden></button>
-        <input name="start" type="text" inputmode="numeric" placeholder="9:00" aria-label="开始时间" hidden>
+        <input name="start" type="time" aria-label="开始时间" hidden>
         <span data-quick-duration></span>
         <button type="submit" class="primary-button">记录</button>
         <span data-quick-status role="status"></span>

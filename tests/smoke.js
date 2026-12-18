@@ -14,39 +14,19 @@ async function switchView(page, viewName) {
   await page.locator(`.nav-item[data-view="${viewName}"]`).click();
 }
 
-function pickerSegment(page, segment) {
-  return page.locator(`#entry-task-picker [data-picker-segment="${segment}"]`);
-}
+const entry = (page, name) => page.locator(`#entry-form [name="${name}"]`);
+const treeTask = (page, id) => page.locator(`#timeline-tree-rows [data-task-id="${id}"]`);
+const calendarRecords = (page) => page.locator("#timeline-list [data-record-id]");
 
-function pickerOption(segment, id) {
-  return segment.getByRole("option").and(segment.locator(`[data-option-id="${id}"]`));
-}
-
-async function assertPickerOpen(segment) {
-  const input = segment.getByRole("combobox");
-  assert.strictEqual(await input.getAttribute("aria-expanded"), "true");
-  assert(await input.evaluate((element) => document.activeElement === element));
-}
-
-async function selectPickerProject(page, directionId, projectId) {
-  const direction = pickerSegment(page, "direction");
-  await direction.getByRole("combobox").click();
-  await pickerOption(direction, directionId).click();
-  const project = pickerSegment(page, "project");
-  if (directionId === "") {
-    assert(await project.getByRole("combobox").isDisabled());
-    assert.strictEqual(await project.getByRole("combobox").inputValue(), "—");
-  } else {
-    await assertPickerOpen(project);
-    await pickerOption(project, projectId).click();
-  }
-  const task = pickerSegment(page, "task");
-  await assertPickerOpen(task);
-  return task;
-}
-
-async function selectPickerTask(page, directionId, projectId, taskId) {
-  await pickerOption(await selectPickerProject(page, directionId, projectId), taskId).click();
+async function selectTreeTask(page, id) {
+  const row = treeTask(page, id).last();
+  await row.evaluate((element) => {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (parent.matches("details")) parent.open = true;
+    }
+  });
+  await row.click();
+  assert.strictEqual(await row.getAttribute("aria-pressed"), "true");
 }
 
 async function main() {
@@ -163,38 +143,23 @@ async function main() {
       assert.strictEqual(output, expectedTimes[input], `normalizeTime(${JSON.stringify(input)}) => ${JSON.stringify(output)}`);
     }
 
-    await switchView(page, "record");
-    const directionPicker = pickerSegment(page, "direction");
-    const directionInput = directionPicker.getByRole("combobox");
-    const projectPicker = pickerSegment(page, "project");
-    const projectInput = projectPicker.getByRole("combobox");
-    await directionInput.click();
-    assert.strictEqual(await pickerOption(directionPicker, "dev").count(), 0);
-    await directionInput.fill("求沟");
-    assert.strictEqual(await directionPicker.getByRole("option").count(), 1);
-    await pickerOption(directionPicker, "review").click();
-    await assertPickerOpen(projectPicker);
-    await projectInput.fill("不存在");
-    assert.strictEqual(await projectPicker.getByRole("option").count(), 0);
-    await projectInput.fill("品");
-    assert.strictEqual(await projectPicker.getByRole("option").count(), 1);
-    await pickerOption(projectPicker, "meeting").click();
-    const taskPicker = pickerSegment(page, "task");
-    await assertPickerOpen(taskPicker);
-    await pickerOption(taskPicker, "work-smoke-002").waitFor();
-    assert.strictEqual(await pickerOption(taskPicker, "done").count(), 0);
-    const taskInput = taskPicker.getByRole("combobox");
-    await taskInput.fill("不存在");
-    assert.strictEqual(await taskPicker.getByRole("option").count(), 0);
-    await taskInput.fill("求评");
-    assert.strictEqual(await taskPicker.getByRole("option").count(), 1);
-    await taskInput.press("ArrowDown");
-    await taskInput.press("Enter");
-    assert.strictEqual(await taskInput.inputValue(), "需求评审");
-
-    await selectPickerTask(page, "", null, "task-temp");
-    assert.strictEqual(await taskInput.inputValue(), "临时工作");
-    assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "task-temp");
+    assert.deepStrictEqual(await page.locator(".nav-item").evaluateAll((items) => items.map((item) => item.dataset.view)),
+      ["work-items", "plan", "timeline", "stats"]);
+    assert.strictEqual(await page.locator(".nav-item.active").getAttribute("data-view"), "timeline");
+    assert(await page.locator("#timeline-view").isVisible());
+    assert(await page.locator("#entry-delete").isDisabled());
+    const search = page.locator("#timeline-tree-search");
+    await search.fill("不存在");
+    assert.strictEqual(await page.locator("#timeline-tree-rows [data-task-id]").count(), 0);
+    await search.fill("需求");
+    assert.strictEqual(await treeTask(page, "work-smoke-002").count(), 1);
+    await search.fill("产品");
+    assert.strictEqual(await treeTask(page, "done").count(), 0);
+    await search.fill("");
+    assert.strictEqual(await treeTask(page, "work-smoke-001").count(), 0);
+    await selectTreeTask(page, "task-temp");
+    assert.strictEqual(await page.textContent("#entry-task-path"), "临时工作");
+    assert.strictEqual(await entry(page, "taskId").inputValue(), "task-temp");
 
     await switchView(page, "work-items");
     assert.strictEqual(await page.locator(".tree-archive[open]").count(), 0);
@@ -210,18 +175,32 @@ async function main() {
     await page.locator('[data-action="edit-record"][data-id="record-smoke-001"]').click();
     assert.strictEqual(await page.textContent("#entry-title"), "编辑时间片");
     assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "work-smoke-001");
-    assert.strictEqual(await taskInput.inputValue(), "未分类（已归档）");
-    assert.strictEqual(await directionInput.inputValue(), "开发实现");
-    assert.strictEqual(await projectInput.getAttribute("title"), "每日工作记录工具 <script>bad()</script>");
-    await directionInput.click();
-    assert.strictEqual(await directionPicker.getByRole("option").first().getAttribute("data-option-id"), "dev");
-    await directionInput.press("Escape");
-    await projectInput.click();
-    await pickerOption(projectPicker, "tool").waitFor();
-    await projectInput.press("Escape");
+    assert.strictEqual(await page.textContent("#entry-task-path"),
+      "开发实现/每日工作记录工具 <script>bad()</script>/未分类（已归档）");
+    assert.strictEqual(await page.locator("#timeline-list .calendar-editing").getAttribute("data-record-id"), "record-smoke-001");
+    assert(await page.locator("#entry-delete").isEnabled());
+    const originalContent = await entry(page, "content").inputValue();
+    assert(originalContent.includes("Playwright 自验证流程开发。"));
+    assert.strictEqual(await entry(page, "note").inputValue(), fixture.records[0].note);
+    assert.strictEqual(await entry(page, "start").inputValue(), "08:30");
+    assert.strictEqual(await entry(page, "end").inputValue(), "09:15");
+    await page.keyboard.press("Escape");
+    assert(await page.locator("#entry-delete").isDisabled());
+    assert.strictEqual(await page.locator("#timeline-list .calendar-editing").count(), 0);
+    await initialRecord.click();
+    await entry(page, "content").fill(originalContent + "\n已编辑");
     await page.locator('#entry-form button[type="submit"]').click();
-    await page.waitForSelector("#timeline-view.active");
-    assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records[0].taskId, "work-smoke-001");
+    await page.waitForFunction(() => document.querySelector("#entry-delete").disabled &&
+      !document.querySelector("#timeline-list .calendar-editing"));
+    const edited = JSON.parse(fs.readFileSync(testDataFile, "utf8")).records[0];
+    assert.strictEqual(edited.taskId, "work-smoke-001");
+    assert.strictEqual(edited.content, originalContent + "\n已编辑");
+    await entry(page, "date").fill("2020-01-02");
+    assert.strictEqual(await page.inputValue("#timeline-date"), "2020-01-02");
+    assert.strictEqual(await calendarRecords(page).count(), 0);
+    await page.locator("#timeline-date").fill(today);
+    assert.strictEqual(await entry(page, "date").inputValue(), today);
+    await initialRecord.waitFor();
 
     await switchView(page, "stats");
     assert.deepStrictEqual(await page.locator("#stats-work-table tr td:first-child").allTextContents(), ["开发实现", "每日工作记录工具 <script>bad()</script>", "未分类"]);
@@ -241,8 +220,8 @@ async function main() {
 
     // 新增记录端到端：宽松时间写法应被归一化，结束时间应同步到下次开始时间
     await page.locator("#close-export-modal").click();
-    await switchView(page, "record");
-    await selectPickerTask(page, "review", "meeting", "work-smoke-002");
+    await switchView(page, "timeline");
+    await selectTreeTask(page, "work-smoke-002");
     await page.locator('#entry-form textarea[name="content"]').fill("验证宽松时间输入与时间同步。");
     await page.locator('#entry-form input[name="start"]').fill("9:5");
     await page.locator('#entry-form input[name="end"]').fill("10:5");
@@ -282,14 +261,13 @@ async function main() {
     assert((await page.textContent("#storage-notice")).includes("正在写入记录"));
     await page.locator('[data-view="stats"]').click();
     await page.waitForSelector("#stats-view.active");
-    await page.locator('[data-view="record"]').click();
-    // 新增后应停留在记录页，不自动跳转到时间线
+    await page.locator('[data-view="timeline"]').click();
+    // 保存后在时间管理页接续下一条记录
     await page.waitForFunction(
-      () => document.querySelector("#record-mini-timeline").textContent.includes("需求评审"),
+      () => document.querySelector("#timeline-list").textContent.includes("需求评审"),
       null, { timeout: 10000 }
     );
-    assert(await page.locator("#record-view.active").count(), "新增后应停留在记录页");
-    assert.strictEqual(await page.locator("#timeline-view.active").count(), 0);
+    assert(await page.locator("#timeline-view.active").count(), "新增后应停留在时间管理页");
 
     // 提交成功后，开始时间应同步为刚才的结束时间（10:05）
     assert.strictEqual(await page.locator('#entry-form input[name="start"]').inputValue(), "10:05");
@@ -299,17 +277,14 @@ async function main() {
     await page.locator('#entry-form [type="submit"]').click();
     await page.locator("#message-dialog").getByText("结束时间需晚于开始时间。").waitFor();
     await page.locator('#message-dialog [value="ok"]').click();
-    assert(!(await page.locator("#record-mini-timeline").textContent()).includes("反向时间"));
+    assert(!(await page.locator("#timeline-list").textContent()).includes("反向时间"));
     await page.fill('#entry-form [name="content"]', "");
     await page.fill('#entry-form [name="end"]', "");
 
-    // 记录页右侧的当日时间线应体现两条记录，且不含编辑/删除操作
-    const miniText = await page.locator("#record-mini-timeline").textContent();
-    assert(miniText.includes("每日工作记录工具"));
-    assert(miniText.includes("需求评审"));
-    assert(miniText.includes("09:05-10:05"));
-    assert.strictEqual(await page.locator("#record-mini-timeline-duration").textContent(), "1h35min");
-    assert.strictEqual(await page.locator("#record-mini-timeline button").count(), 0);
+    assert.strictEqual(await calendarRecords(page).count(), 2);
+    assert((await page.textContent("#timeline-list")).includes("09:05–10:05"));
+    assert((await page.textContent("#timeline-summary")).includes("实际记录 1.6h"));
+    assert.strictEqual(await page.locator("#timeline-list .calendar-delete").count(), 0);
 
     await switchView(page, "timeline");
     const projectBlocks = (id) => page.locator(`[data-project="${id}"] [data-record-id]`);
@@ -403,8 +378,8 @@ async function main() {
     const toolRow = page.locator('[data-node="tool"]');
     await treeAction(toolRow, "激活");
     await page.locator('.tree-archive [data-node="tool"]').waitFor({ state: "detached" });
-    await switchView(page, "record");
-    await pickerOption(await selectPickerProject(page, "dev", "tool"), "work-smoke-001").waitFor();
+    await switchView(page, "timeline");
+    await selectTreeTask(page, "work-smoke-001");
     await switchView(page, "work-items");
     await treeAction(toolRow, "归档");
     await page.locator(".tree-archive summary").waitFor();
@@ -424,14 +399,12 @@ async function main() {
     await completed.locator('[data-node="work-smoke-002"]').waitFor();
     await doneName.waitFor();
     assert.strictEqual(persistedReview().done, true);
-    await switchView(page, "record");
-    await directionInput.click();
-    assert.strictEqual(await pickerOption(directionPicker, "review").count(), 0);
     await switchView(page, "timeline");
+    assert.strictEqual(await treeTask(page, "work-smoke-002").count(), 0);
     await page.locator('[data-project="meeting"] [data-action="edit-record"]').click();
     assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "work-smoke-002");
-    assert.strictEqual(await taskInput.inputValue(), "需求评审（已完成）");
-    await page.click("#cancel-entry-edit");
+    assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通/产品/需求评审（已完成）");
+    await page.keyboard.press("Escape");
     await switchView(page, "work-items");
     await reviewCheckbox.uncheck();
     await doneName.waitFor({ state: "detached" });
@@ -443,18 +416,22 @@ async function main() {
     assert.strictEqual(saved.records.length, 2);
     const addedRecord = saved.records.find((record) => record.id !== "record-smoke-001");
     assert(addedRecord, "应写入新增记录");
+    assert.strictEqual(addedRecord.taskId, "work-smoke-002");
     assert.strictEqual(addedRecord.start, "09:05");
     assert.strictEqual(addedRecord.end, "10:05");
     await switchView(page, "timeline");
-    const deleteButtons = page.locator('[data-action="delete-record"]');
-    await deleteButtons.first().click();
+    const deleteButton = page.locator("#entry-delete");
+    await calendarRecords(page).first().locator("[data-action=edit-record]").click();
+    await deleteButton.click();
     await dialog.waitFor({ state: "visible" });
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
-    assert.strictEqual(await deleteButtons.count(), 2);
-    await deleteButtons.first().click();
+    assert.strictEqual(await calendarRecords(page).count(), 2);
+    await deleteButton.click();
     await dialog.locator('[value="ok"]').click();
-    await page.waitForFunction(() => document.querySelectorAll('[data-action="delete-record"]').length === 1);
+    await page.waitForFunction(() => document.querySelectorAll("#timeline-list [data-record-id]").length === 1);
+    assert(await deleteButton.isDisabled());
+    assert.strictEqual(await page.textContent("#entry-title"), "新增时间片");
     assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 1);
     const validData = fs.readFileSync(testDataFile, "utf8");
     fs.writeFileSync(testDataFile, "{");
@@ -472,7 +449,7 @@ async function main() {
     await page.locator("#retry-load").click();
     await page.waitForSelector(".app-shell:not([inert])");
     await switchView(page, "timeline");
-    assert.strictEqual(await deleteButtons.count(), 1);
+    assert.strictEqual(await calendarRecords(page).count(), 1);
     // 从新建类型、关联工作到连续录入，最后检查各页延迟刷新的数据。
     await switchView(page, "work-items");
     async function createNode(target, name, action) {
@@ -616,8 +593,9 @@ async function main() {
     await treeAction(disposable, "删除");
     await dialog.locator('[value="ok"]').click();
     await disposable.waitFor({ state: "detached" });
-    await switchView(page, "record");
-    await page.click("#cancel-entry-edit");
+    await switchView(page, "timeline");
+    await calendarRecords(page).first().locator("[data-action=edit-record]").click();
+    await page.keyboard.press("Escape");
     assert.strictEqual(await page.inputValue('#entry-form [name="start"]'), "09:30");
     await page.fill('#entry-form [name="date"]', "");
     await submit.click();
@@ -637,7 +615,7 @@ async function main() {
       };
     });
     for (let i = 1; i <= 10; i++) {
-      await selectPickerTask(page, directionId, projectId, taskId);
+      await selectTreeTask(page, taskId);
       await page.fill('#entry-form [name="content"]', "第" + i + "条");
       await page.fill('#entry-form [name="start"]', "09:00");
       await page.fill('#entry-form [name="end"]', "09:05");
@@ -650,7 +628,7 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('#entry-form [name="content"]').value);
     }
     await switchView(page, "timeline");
-    assert.strictEqual(await deleteButtons.count(), 11);
+    assert.strictEqual(await calendarRecords(page).count(), 11);
     await switchView(page, "stats");
     assert((await page.textContent("#stats-work-table")).includes("第10条"));
     await switchView(page, "work-items");
@@ -658,9 +636,9 @@ async function main() {
     assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 11);
     await switchView(page, "timeline");
     await page.locator('[data-action="edit-record"]').first().click();
-    await selectPickerTask(page, "", null, "task-temp");
+    await selectTreeTask(page, "task-temp");
     await submit.click();
-    await page.waitForSelector("#timeline-view.active");
+    await page.locator('[data-project=""] [data-record-id]').first().waitFor();
     assert((await page.locator('[data-project=""]').textContent()).includes("临时工作"));
     // 在首次读取和创建空文件之间模拟云盘恢复已有数据。
     await electronApp.evaluate(() => {
@@ -703,15 +681,19 @@ async function main() {
     await miniQuick.waitFor();
     await miniQuick.locator('[data-task-id="task-temp"]').click();
     await miniQuick.locator('[data-quick-start]').click();
-    // 时间框滚轮：光标在小时段调小时，在分钟段调分钟。
+    // 时间框（原生时间选择）滚轮：鼠标在小时段调小时，在分钟段调分钟。
     const miniStart = miniQuick.locator('[name="start"]');
+    assert.strictEqual(await miniStart.getAttribute("type"), "time");
     await miniStart.fill("23:48");
-    await miniStart.evaluate((input) => input.setSelectionRange(4, 4));
-    await miniStart.hover();
+    const segmentX = await miniStart.evaluate((input) => {
+      const style = getComputedStyle(input);
+      return { hour: parseFloat(style.paddingLeft) + 4, minute: parseFloat(style.paddingLeft) + parseFloat(style.fontSize) * 2 };
+    });
+    await miniStart.hover({ position: { x: segmentX.minute, y: 8 } });
     await mini.mouse.wheel(0, -100);
     await mini.mouse.wheel(0, -100);
     assert.strictEqual(await miniStart.inputValue(), "23:50");
-    await miniStart.evaluate((input) => input.setSelectionRange(1, 1));
+    await miniStart.hover({ position: { x: segmentX.hour, y: 8 } });
     await mini.mouse.wheel(0, 100);
     assert.strictEqual(await miniStart.inputValue(), "22:50");
     await miniStart.fill("23:50");
@@ -783,12 +765,12 @@ async function main() {
     await list.locator(high).waitFor();
     assert.deepStrictEqual(readPlanData().plans[planDate], ["carry", "high-early"]);
     // 新增时间片上方列出今日规划快捷项，点击即选中对应工作项。
-    await switchView(page, "record");
+    await switchView(page, "timeline");
     const planChips = page.locator("#entry-plan-chips .plan-chip");
     assert.deepStrictEqual(await planChips.evaluateAll((items) => items.map((item) => item.dataset.taskId)), ["task-temp", "carry", "high-early"]);
     assert.deepStrictEqual(await planChips.allTextContents(), ["临时工作", "carry", "方向/后/high-early"]);
     await planChips.filter({ hasText: "high-early" }).click();
-    assert.strictEqual(await page.evaluate(() => entryTaskPicker.getValue()), "high-early");
+    assert.strictEqual(await entry(page, "taskId").inputValue(), "high-early");
     await switchView(page, "plan");
     await list.locator(high).getByRole("button", { name: "移出今日规划" }).click();
     await pool.locator(high).waitFor();
@@ -831,6 +813,101 @@ async function main() {
     await completedPlan.waitFor({ state: "hidden" });
     await list.locator(high).waitFor();
     assert.strictEqual(readPlanData().nodes.find((node) => node.id === "high-early").done, undefined);
+    const dragRecords = [
+      { id: "drag-1", date: today, taskId: "task-temp", start: "09:00", end: "09:30", content: "拖动一", note: "备注" },
+      { id: "drag-2", date: today, taskId: "task-temp", start: "09:30", end: "10:00", content: "拖动二", note: "" },
+    ];
+    await page.evaluate((data) => window.dailyWorkStorage.saveState(data), { ...fixture, records: dragRecords });
+    await page.reload();
+    await page.waitForSelector(".app-shell:not([inert])");
+    await switchView(page, "timeline");
+    const side = page.locator("#timeline-side-tree");
+    const toggle = page.locator("#timeline-tree-toggle");
+    await side.waitFor({ state: "visible" });
+    await toggle.click();
+    await side.waitFor({ state: "hidden" });
+    await toggle.click();
+    await page.reload();
+    await page.waitForSelector(".app-shell:not([inert])");
+    await switchView(page, "timeline");
+    await side.waitFor({ state: "visible" });
+
+    const formSplitter = await page.locator("#timeline-form-splitter").boundingBox();
+    const formHeight = (await page.locator("#entry-form").boundingBox()).height;
+    const timelineHeight = (await page.locator("#timeline-upper").boundingBox()).height;
+    const verticalDelta = timelineHeight > 245 ? -40 : 40;
+    await page.mouse.move(formSplitter.x + 40, formSplitter.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(formSplitter.x + 40, formSplitter.y + 4 + verticalDelta, { steps: 5 });
+    await page.mouse.up();
+    const resizedFormHeight = (await page.locator("#entry-form").boundingBox()).height;
+    assert.notStrictEqual(resizedFormHeight, formHeight);
+    assert.notStrictEqual((await page.locator("#timeline-upper").boundingBox()).height, timelineHeight);
+
+    const resizeSide = async (delta) => {
+      const splitter = page.locator("#timeline-splitter");
+      await splitter.scrollIntoViewIfNeeded();
+      const { x, y } = await splitter.boundingBox();
+      await page.mouse.move(x + 3, y + 8);
+      await page.mouse.down();
+      await page.mouse.move(x + 3 + delta, y + 8, { steps: 5 });
+      await page.mouse.up();
+    };
+    const initialWidth = (await side.boundingBox()).width;
+    await resizeSide(-45);
+    const resizedWidth = (await side.boundingBox()).width;
+    assert(resizedWidth > initialWidth);
+    assert(resizedWidth <= (await page.locator("#timeline-layout").boundingBox()).width / 2 + 1);
+    await page.reload();
+    await page.waitForSelector(".app-shell:not([inert])");
+    await switchView(page, "timeline");
+    await side.waitFor({ state: "visible" });
+    assert(Math.abs((await side.boundingBox()).width - resizedWidth) < 1);
+    assert(Math.abs((await page.locator("#entry-form").boundingBox()).height - resizedFormHeight) < 1);
+    await resizeSide(resizedWidth - 80);
+    await side.waitFor({ state: "hidden" });
+    await resizeSide(-250);
+    await side.waitFor({ state: "visible" });
+
+    const project = side.locator('[data-tree-kind="project"][data-tree-id="meeting"] > summary');
+    const target = side.locator('[data-task-id="work-smoke-002"]');
+    const firstDrag = page.locator('[data-record-id="drag-1"] [data-action="edit-record"]');
+    const secondDrag = page.locator('[data-record-id="drag-2"] [data-action="edit-record"]');
+    const readDragRecords = () => JSON.parse(fs.readFileSync(testDataFile, "utf8")).records;
+    const beforeDrag = readDragRecords();
+    await firstDrag.dragTo(project);
+    assert.deepStrictEqual(readDragRecords(), beforeDrag);
+    await page.locator("#timeline-tree-search").fill("需求评审");
+    assert.deepStrictEqual(await side.locator("[data-task-id]").evaluateAll((rows) => rows.map((row) => row.dataset.taskId)), ["work-smoke-002"]);
+    assert.deepStrictEqual(await side.locator("details[open]").evaluateAll((rows) => rows.map((row) => row.dataset.treeId)), ["review", "meeting"]);
+    await target.waitFor({ state: "visible" });
+    const modifiers = [process.platform === "darwin" ? "Meta" : "Control"];
+    await firstDrag.click({ modifiers });
+    await secondDrag.click({ modifiers });
+    assert.strictEqual(await page.locator("#timeline-list .calendar-selected").count(), 2);
+    assert(await page.locator("#entry-delete").isDisabled());
+    await firstDrag.dragTo(target);
+    await page.waitForFunction(() => document.querySelectorAll('[data-project="meeting"] [data-record-id]').length === 2);
+    assert.deepStrictEqual(readDragRecords(), beforeDrag.map((record) => ({ ...record, taskId: "work-smoke-002" })));
+    assert.strictEqual(await target.locator("[data-duration]").textContent(), "1.0h");
+    await firstDrag.click();
+    assert.strictEqual(await entry(page, "recordId").inputValue(), "drag-1");
+    assert.strictEqual(await entry(page, "note").inputValue(), "备注");
+    await page.evaluate(() => refreshUi({ recordsOnly: true }));
+    assert.strictEqual(await page.locator("#timeline-list .calendar-editing").getAttribute("data-record-id"), "drag-1");
+    await page.locator("#timeline-summary").click();
+    assert.strictEqual(await entry(page, "recordId").inputValue(), "");
+    await firstDrag.click();
+    await page.locator("#timeline-date").fill("2020-01-02");
+    assert.strictEqual(await entry(page, "recordId").inputValue(), "");
+    assert.strictEqual(await entry(page, "date").inputValue(), "2020-01-02");
+    await selectTreeTask(page, "work-smoke-002");
+    await entry(page, "content").fill("跨日期录入");
+    await page.locator('#entry-form button[type="submit"]').click();
+    await page.locator("#timeline-list [data-record-id]").waitFor();
+    const crossDate = readDragRecords().find((record) => record.content === "跨日期录入");
+    assert.strictEqual(crossDate.date, "2020-01-02");
+    assert.strictEqual(crossDate.taskId, "work-smoke-002");
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();
