@@ -1566,7 +1566,7 @@ details[open] > summary.timeline-tree-row::before {
 }
 
 .main:has(#timeline-view.active) > .topbar {
-  display: none;
+  margin-bottom: 8px;
 }
 
 #timeline-view.active {
@@ -1680,3 +1680,28 @@ button.timeline-tree-row[aria-pressed="true"] {
 /* 编辑模式下删除按钮要一眼可辨；新增模式置灰。 */
 #entry-delete:not(:disabled) { color: #dc2626; border: 1px solid #fca5a5; background: #fff; }
 #entry-delete:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 统计表层级：方向整行浅底加粗；项目缩进一级、勾选框不占名字位置；工作项再缩进一级，带竖向引导线。 */
+#stats-work-table .stats-level-0 td { background: #f1f5f9; font-weight: 700; color: #0f172a; }
+#stats-work-table .stats-level-0 .stats-tree-name { padding-left: 12px; }
+#stats-work-table .stats-level-1 .stats-tree-name { padding-left: 36px; font-weight: 600; }
+#stats-work-table .stats-level-1 .stats-tree-name input { margin: 0 6px 0 -22px; vertical-align: -2px; }
+#stats-work-table .stats-level-2 td { color: #475569; }
+#stats-work-table .stats-level-2 .stats-tree-name { padding-left: 60px; background: linear-gradient(#cbd5e1, #cbd5e1) 44px 0 / 1px 100% no-repeat; }
+#stats-work-table .stats-tree-name { min-width: 240px; }
+/* 时间管理页精简：去掉日期行、「时间线」小标题、表单标题和字段标题；日期/开始/结束的标签与输入框同一行。 */
+.main:has(#timeline-view.active) .eyebrow { display: none; }
+#timeline-upper .section-head h3 { display: none; }
+#entry-form .panel-header { display: none; }
+#entry-form .field.wide > span { display: none; }
+#entry-form > .field-grid > label.field > span { display: none; }
+#entry-form .time-row .field { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+#entry-form .time-row .field > span { white-space: nowrap; flex: none; }
+#entry-form .time-row .field > input { flex: 1; min-width: 0; }
+/* 右侧工作树层级：方向加粗稍大，项目半粗，工作项小一号、次要色；每级缩进带竖向引导线，与统计表一致。 */
+#timeline-tree-rows .timeline-tree-children { margin-left: 7px; padding-left: 12px; border-left: 1px solid #e2e8f0; }
+#timeline-tree-rows details[data-tree-kind="direction"] > summary,
+#timeline-tree-rows details[data-tree-kind="floating"] > summary { font-size: 14px; font-weight: 700; color: #0f172a; }
+#timeline-tree-rows details[data-tree-kind="project"] > summary { font-size: 13px; font-weight: 500; color: #1e293b; }
+#timeline-tree-rows .timeline-tree-children .timeline-tree-row[data-task-id] { font-size: 12.5px; font-weight: 400; color: #475569; }
+/* 30 分钟以上的空白压缩成矮条，仍可点击补记。 */
+.calendar-gap.calendar-gap-collapsed { display: flex; align-items: center; justify-content: center; font-size: 12px; background: repeating-linear-gradient(135deg, #f8fafc 0 6px, #eef2f7 6px 12px); }

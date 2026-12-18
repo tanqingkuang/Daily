@@ -67,7 +67,7 @@ async function main() {
     assert.strictEqual(menu.hasDevTools, false);
     assert.strictEqual(menu.loginEnabled, false);
 
-    await page.waitForSelector(".app-shell:not([inert]) #entry-title", { timeout: 10000 });
+    await page.waitForSelector(".app-shell:not([inert]) #entry-form", { timeout: 10000 });
 
     const lastSaved = await page.evaluate(async () => {
       const storage = window.dailyWorkStorage;
@@ -115,7 +115,7 @@ async function main() {
     };
     await page.evaluate((data) => window.dailyWorkStorage.saveState(data), fixture);
     await page.reload();
-    await page.waitForSelector(".app-shell:not([inert]) #entry-title", { timeout: 10000 });
+    await page.waitForSelector(".app-shell:not([inert]) #entry-form", { timeout: 10000 });
     assert.strictEqual(await page.locator('script[src^="https://unpkg.com"]').count(), 0);
     assert(!(await page.locator(".nav-list").textContent()).includes("JSON 数据"));
 
@@ -801,6 +801,11 @@ async function main() {
     const created = readPlanData().nodes.find((node) => node.name === "新建规划项");
     assert.strictEqual(created.parentId, null);
     assert.deepStrictEqual(readPlanData().plans[planDate], ["carry", "high-early", created.id]);
+    // 回归：设置对话框曾放在隐藏的工作树页里，在今日规划双击会打开看不见的模态框，整个界面卡死。
+    await list.getByText("新建规划项", { exact: true }).dblclick();
+    await page.locator("#task-dialog").waitFor({ state: "visible" });
+    await page.click("#cancel-task-edit");
+    await page.locator("#task-dialog").waitFor({ state: "hidden" });
     const leftInput = page.getByRole("textbox", { name: "新建 TODO" });
     await leftInput.fill("新建浮动项");
     await leftInput.press("Enter");

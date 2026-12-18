@@ -32,7 +32,7 @@ function setPersistenceStatus(message, mode = persistenceMode) {
   if (!detail) return;
   detail.textContent =
     mode === "desktop"
-      ? "桌面应用会自动保存到同目录 daily-data.json，关闭窗口即退出。"
+      ? "自动保存到同目录 daily-data.json。"
       : mode === "server"
         ? "通过本地服务自动保存到 daily-data.json，适合放在百度云盘同步目录。"
         : "当前使用浏览器本地存储；双击启动脚本后可自动写入 daily-data.json。";
@@ -895,6 +895,20 @@ function bindTimelineTree() {
   };
 }
 
+function timelineScale(span, fixed = 0) {
+  const list = document.querySelector("#timeline-list");
+  const available = list.clientHeight - 72 - fixed; // 表头 52px + 底部留白 + 横向滚动条
+  return available > 0 ? Math.min(1.6, Math.max(0.4, available / span)) : 1.6;
+}
+
+let timelineLastScale = null;
+new ResizeObserver(() => {
+  const view = document.querySelector("#timeline-view");
+  if (!view?.classList.contains("active") || timelineLastScale === null) return;
+  const span = timelineLastScale.span;
+  if (Math.abs(timelineScale(span, timelineLastScale.fixed) - timelineLastScale.scale) > 0.02) renderTimeline();
+}).observe(document.querySelector("#timeline-list"));
+
 function renderTimeline() {
   const date = document.querySelector("#timeline-date").value || todayString();
   const list = document.querySelector("#timeline-list");
@@ -927,31 +941,53 @@ function renderTimeline() {
 
   const origin = Math.floor(first / 60) * 60;
   const limit = (Math.floor(last / 60) + 1) * 60;
-  const position = (minute) => (minute - origin) * 1.6;
   const clock = (minute) => [Math.floor(minute / 60), minute % 60]
     .map((part) => String(part).padStart(2, "0")).join(":");
-  const visualEnd = (block) => Math.max(block.end, block.start + 28 / 1.6);
+
+  // 记录之间的空白：5 分钟以上显示为可补记的虚线块；30 分钟以上压缩成固定高度的矮条。
+  const blanks = [];
+  let coveredUntil = null;
+  for (const { start, end } of blocks.filter((block) => block.end > block.start)) {
+    if (coveredUntil !== null && start - coveredUntil >= 5) blanks.push({ from: coveredUntil, to: start });
+    coveredUntil = Math.max(coveredUntil ?? end, end);
+  }
+  const COLLAPSED = 26;
+  const collapsed = blanks.filter(({ from, to }) => to - from >= 30);
+  const collapsedMinutes = collapsed.reduce((sum, { from, to }) => sum + to - from, 0);
+  // 纵向按当天时间范围（扣除压缩的空白）铺满可用高度，每小时最高 96px；最低 24px/小时，再长才滚动。
+  const scale = timelineScale(limit - origin - collapsedMinutes, collapsed.length * COLLAPSED);
+  timelineLastScale = { span: limit - origin - collapsedMinutes, fixed: collapsed.length * COLLAPSED, scale };
+  const position = (minute) => {
+    let y = (minute - origin) * scale;
+    for (const { from, to } of collapsed) {
+      if (minute <= from) break;
+      const inside = Math.min(minute, to) - from;
+      y += inside * (COLLAPSED / (to - from) - scale);
+    }
+    return y;
+  };
+  const visualEnd = (block) => Math.max(block.end, block.start + 28 / scale);
 
   let ticks = "";
   let labels = "";
+  let lastLabel = -Infinity;
   // 上限一天，防止异常时间值让循环失控。
   for (let hour = origin; hour <= limit && hour <= origin + 1440; hour += 60) {
-    ticks += `<div class="calendar-tick" style="top:${position(hour)}px"></div>`;
-    labels += `<span style="top:${position(hour)}px">${clock(hour)}</span>`;
-  }
-
-  let gaps = "";
-  let coveredUntil = null;
-  for (const { start, end } of blocks.filter((block) => block.end > block.start)) {
-    if (coveredUntil !== null && start - coveredUntil >= 5) {
-      const from = clock(coveredUntil);
-      const to = clock(start);
-      gaps += `<button type="button" class="calendar-gap" data-action="fill-gap" data-date="${escapeHtml(date)}"
-        data-start="${from}" data-end="${to}" style="top:${position(coveredUntil)}px;height:${(start - coveredUntil) * 1.6}px">${from}–${to} 未记录</button>`;
+    if (collapsed.some(({ from, to }) => hour > from && hour < to)) continue;
+    const top = position(hour);
+    ticks += `<div class="calendar-tick" style="top:${top}px"></div>`;
+    if (top - lastLabel >= 16) {
+      labels += `<span style="top:${top}px">${clock(hour)}</span>`;
+      lastLabel = top;
     }
-    coveredUntil = Math.max(coveredUntil ?? end, end);
   }
 
+  const gaps = blanks.map(({ from, to }) => {
+    const top = position(from);
+    const short = to - from >= 30 ? ` · ${formatDetailedDuration(to - from)}` : "";
+    return `<button type="button" class="calendar-gap${short ? " calendar-gap-collapsed" : ""}" data-action="fill-gap" data-date="${escapeHtml(date)}"
+      data-start="${clock(from)}" data-end="${clock(to)}" style="top:${top}px;height:${position(to) - top}px">${clock(from)}–${clock(to)} 未记录${short}</button>`;
+  }).join("");
   const byProject = new Map();
   for (const block of blocks) {
     const project = nodePath(block.record.taskId).find((node) => node?.kind === "project");
@@ -994,7 +1030,7 @@ function renderTimeline() {
         if (record.reservation) {
           const task = getNode(record.taskId);
           const label = escapeHtml(task.name);
-          return `<article class="calendar-record booking" style="top:${position(start)}px;height:${(end - start) * 1.6}px;left:${column * width}%;width:${width}%">
+          return `<article class="calendar-record booking" style="top:${position(start)}px;height:${position(end) - position(start)}px;left:${column * width}%;width:${width}%">
             <button type="button" class="calendar-edit" data-booking="${escapeHtml(task.id)}" title="预约 · ${label}">
               <strong>${escapeHtml(record.start)}–${escapeHtml(record.end)} · 预约</strong><span>${label}</span>
             </button></article>`;
@@ -1002,7 +1038,7 @@ function renderTimeline() {
         const id = escapeHtml(record.id);
         const title = escapeHtml([pathLabel(record.taskId), record.content, record.note].filter(Boolean).join("\n"));
         return `<article class="calendar-record${record.id === form.elements.recordId.value ? " calendar-editing" : ""}" data-record-id="${id}" style="top:${position(start)}px;
-          height:${(end - start) * 1.6}px;left:${column * width}%;width:${width}%">
+          height:${position(end) - position(start)}px;left:${column * width}%;width:${width}%">
           <button type="button" draggable="true" class="calendar-edit" data-action="edit-record" data-id="${id}" title="${title}">
             <strong>${escapeHtml(record.start)}–${escapeHtml(record.end)}</strong>
             <span>${escapeHtml(getNode(record.taskId).name)} · ${escapeHtml(record.content.split(/\r?\n/, 1)[0])}</span>
@@ -1078,7 +1114,7 @@ function renderStats() {
   }).join("") || "当前范围没有时间片。";
   function row(group, depth, checkbox = "") {
     const minutes = includedMinutes(group);
-    return `<tr><td style="padding-left:${12 + 20 * depth}px">${checkbox}${escapeHtml(group.name)}</td>
+    return `<tr class="stats-level-${depth}"><td class="stats-tree-name">${checkbox}${escapeHtml(group.name)}</td>
       <td>${formatReportDuration(minutes)}</td><td>${percent(minutes)}</td><td>${depth === 2 ? group.records.filter((record) => selected.has(record)).map((record) => escapeHtml(record.content)).join("；") : ""}</td></tr>`;
   }
   document.querySelector("#stats-work-table").innerHTML = groups.map((direction) =>
@@ -1142,8 +1178,16 @@ function switchView(viewName) {
   document.querySelectorAll(".view").forEach((view) => {
     view.classList.toggle("active", view.id === `${viewName}-view`);
   });
+  document.querySelector("#view-motto").textContent = VIEW_MOTTOS[viewName] ?? "";
   renderCurrentView();
 }
+
+const VIEW_MOTTOS = {
+  "work-items": "凡事预则立，不预则废",
+  plan: "不积跬步无以至千里",
+  timeline: "逝者如斯夫，不舍昼夜",
+  stats: "未经反省的人生是不值得过的",
+};
 
 function resetEntryForm(defaultStart) {
   const form = document.querySelector("#entry-form");
