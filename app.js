@@ -208,6 +208,28 @@ function formatLongDate(dateString) {
   }).format(date);
 }
 
+function weekLabel(day, today = todayString()) {
+  const monday = (value) => shiftDate(value, 1 - (parseDate(value).getDay() || 7));
+  const start = monday(day);
+  // 用日历日期计算周差，避免夏令时改变两次本地午夜之间的小时数。
+  const offset = (Date.parse(start) - Date.parse(monday(today))) / 604800000;
+  const label = offset === 0 ? "本周" : offset === -1 ? "上周" : offset === 1 ? "下周" :
+    offset < 0 ? `${-offset}周前` : `${offset}周后`;
+  return { label, start, end: shiftDate(start, 6) };
+}
+
+function updateDates() {
+  const today = todayString();
+  const day = document.querySelector("#timeline-date").value || today;
+  document.querySelector("#timeline-date").dataset.current = day;
+  const week = weekLabel(day, today);
+  document.querySelector(".eyebrow").textContent = formatLongDate(today);
+  document.querySelector("#weekday").textContent = "周" + "日一二三四五六"[parseDate(day).getDay()];
+  document.querySelector("#relative-week").textContent = week.label;
+  document.querySelector("#date-nav label").title = `${formatLongDate(day)} · ${week.start} 至 ${week.end}`;
+  document.querySelector('#date-nav [data-step="0"]').disabled = day === today;
+}
+
 function getRange(range) {
   const baseDate = parseDate(document.querySelector("#timeline-date").value || todayString());
   if (range === "custom") {
@@ -324,20 +346,44 @@ function allocateMinutes(records) {
   return { total, byRecord };
 }
 
-function allocateByDate(records) {
+function allocateByDate(records, range) {
+  // 按自然日分摊，按原记录的起始日汇总。范围外的相邻记录只参与分摊。
   const days = new Map();
-  for (const record of records) {
-    if (!days.has(record.date)) days.set(record.date, []);
-    days.get(record.date).push(record);
-  }
   const byRecord = new Map();
+  const owners = new Map();
+  function add(date, segment, owner) {
+    if (!days.has(date)) days.set(date, []);
+    days.get(date).push(segment);
+    owners.set(segment, owner);
+  }
+  for (const record of records) {
+    const included = !range || (record.date >= range.start && record.date <= range.end);
+    if (included) byRecord.set(record, 0);
+    if (record.endNextDay) {
+      add(record.date, { start: record.start, end: "24:00" }, record);
+      add(recordEndDate(record), { start: "00:00", end: record.end }, record);
+    } else {
+      add(record.date, record, record);
+    }
+  }
   let total = 0;
   for (const day of days.values()) {
-    const allocation = allocateMinutes(day);
-    total += allocation.total;
-    for (const [record, minutes] of allocation.byRecord) byRecord.set(record, minutes);
+    for (const [segment, minutes] of allocateMinutes(day).byRecord) {
+      const owner = owners.get(segment);
+      if (!byRecord.has(owner)) continue;
+      byRecord.set(owner, byRecord.get(owner) + minutes);
+      total += minutes;
+    }
   }
   return { total, byRecord };
+}
+
+function allocateRange(range, filtered = false) {
+  const previous = shiftDate(range.start, -1);
+  const next = shiftDate(range.end, 1);
+  const context = state.records.filter((record) =>
+    (record.date >= range.start && record.date <= next) || (record.date === previous && record.endNextDay));
+  return allocateByDate(filtered ? getFilteredStatsRecords(context) : context, range);
 }
 
 function formatReportDuration(minutes) {
@@ -759,10 +805,10 @@ function renderTimelineTree() {
       <span>${escapeHtml(name)}</span><span data-duration>${duration(totals.get(task.id))}</span>
     </button>`;
   const branch = (id, kind, name, minutes, children) => {
-    const open = Boolean(search) || (timelineBranches.get(id) ?? (kind !== "project" || minutes > 0));
+    const open = Boolean(search) || (timelineBranches.get(id) ?? (kind !== "project"));
     const selected = id === selectedTask || (isMiscTask(getNode(selectedTask)) && getNode(selectedTask).parentId === id);
     return `<details data-tree-kind="${kind}" data-tree-id="${escapeHtml(id)}"${open ? " open" : ""}>
-      <summary class="timeline-tree-row"${kind === "project" ? ` data-project-id="${escapeHtml(id)}" aria-current="${selected}"` : ""}><span>${escapeHtml(name)}</span><span data-duration>${duration(minutes)}</span></summary>
+      <summary class="timeline-tree-row"${kind === "project" ? ` data-project-id="${escapeHtml(id)}" aria-current="${selected}" title="单击展开或收起，双击项目名记入零碎工作"` : ""}><span>${escapeHtml(name)}</span><span data-duration>${duration(minutes)}</span></summary>
       <div class="timeline-tree-children">${children}</div>
     </details>`;
   };
@@ -839,18 +885,35 @@ function bindTimelineTree() {
   splitter.onlostpointercapture = () => { resize = null; show(open, width); };
 
   search.oninput = () => { clearHover(); renderTimelineTree(); };
+  let pendingToggle;
   rows.onclick = (event) => {
     const task = event.target.closest("[data-task-id]");
     if (task && !saving && !loading) selectEntryTask(task.dataset.taskId);
     const summary = event.target.closest("summary");
     if (!summary) return;
-    // 只有点项目名才选中零碎工作，点展开箭头或时长只折叠，避免编辑时误改归属。
-    if (summary.dataset.projectId && event.target.closest("summary > span:first-child") && !saving && !loading) {
-      selectEntryTask(summary.dataset.projectId);
-    }
-    if (search.value.trim()) { event.preventDefault(); return; }
     const branch = summary.parentElement;
-    timelineBranches.set(branch.dataset.treeId, !branch.open);
+    const toggle = () => {
+      if (!branch.isConnected) return;
+      branch.open = !branch.open;
+      if (!search.value.trim()) timelineBranches.set(branch.dataset.treeId, branch.open);
+    };
+    event.preventDefault();
+    if (!summary.dataset.projectId || !event.detail || !event.target.closest("summary > span:first-child")) {
+      toggle();
+      return;
+    }
+    // 等待第二次点击，避免双击选中时树先收起又展开。
+    if (event.detail === 2 && pendingToggle?.branch === branch) {
+      clearTimeout(pendingToggle.timer);
+      if (pendingToggle.wasOpen !== branch.open) toggle();
+      pendingToggle = null;
+    } else {
+      pendingToggle = { branch, wasOpen: branch.open, timer: setTimeout(toggle, 250) };
+    }
+  };
+  rows.ondblclick = (event) => {
+    const name = event.target.closest("summary[data-project-id] > span:first-child");
+    if (name && !saving && !loading) selectEntryTask(name.parentElement.dataset.projectId);
   };
 
   list.addEventListener("click", (event) => {
@@ -968,7 +1031,7 @@ function renderTimeline() {
     const start = timeMinute(record.start);
     return { record, start, end: Math.max(start, recordEndMinute(record)) };
   }).sort((a, b) => a.start - b.start);
-  const { total, byRecord } = allocateMinutes(records);
+  const { total, byRecord } = allocateRange({ start: date, end: date });
   timelineSelection.clear();
   timelineDragged = [];
   clearTimeout(timelineHoverTimer);
@@ -979,7 +1042,7 @@ function renderTimeline() {
   const actual = blocks.filter(({ record }) => !record.reservation);
   const span = last - first;
   document.querySelector("#timeline-summary").textContent =
-    `实际记录 ${(total / 60).toFixed(1)}h · 空白 ${((span - total) / 60).toFixed(1)}h`;
+    `实际记录 ${(total / 60).toFixed(1)}h · 空白 ${((span - allocateMinutes(records).total) / 60).toFixed(1)}h`;
   if (!blocks.length) {
     list.innerHTML = '<div class="empty-state">这一天还没有记录。</div>';
     return;
@@ -1155,7 +1218,7 @@ function getFilteredStatsRecords(records) {
 function renderStats() {
   const range = getRange(activeStatsRange);
   const records = recordsInRange(range);
-  const { total, byRecord: selected } = allocateByDate(getFilteredStatsRecords(records));
+  const { total, byRecord: selected } = allocateRange(range, true);
   document.querySelector("#stats-type-title").textContent =
     `方向占比（${range.start} 至 ${range.end}，${formatReportDuration(total)}）`;
   const groups = byMinutes(groupRecords(records, selected));
@@ -1186,8 +1249,8 @@ function renderStats() {
 
 function buildExportMarkdown() {
   const range = getRange(activeStatsRange);
-  const records = getFilteredStatsRecords(recordsInRange(range));
-  const { total, byRecord } = allocateByDate(records);
+  const { total, byRecord } = allocateRange(range, true);
+  const records = [...byRecord.keys()];
   const groups = byMinutes(groupRecords(records, byRecord));
   const lines = ["# 工作统计汇报", "", `统计范围：${range.start} 至 ${range.end}`,
     `总计：${formatReportDuration(total)}`, ""];
@@ -1226,7 +1289,7 @@ function renderCurrentView() {
 
 function refreshUi({ recordsOnly = false } = {}) {
   if (!recordsOnly) renderEntryTasks();
-  document.querySelector(".eyebrow").textContent = formatLongDate(document.querySelector("#timeline-date").value || todayString());
+  updateDates();
   Object.keys(viewRenderers).forEach((name) => dirtyViews.add(name));
   renderCurrentView();
 }
@@ -1249,6 +1312,13 @@ const VIEW_MOTTOS = {
   stats: "未经反省的人生是不值得过的",
 };
 
+let entryBaseline;
+function entrySnapshot() {
+  const fields = document.querySelector("#entry-form").elements;
+  return JSON.stringify([fields.taskId.value, fields.content.value, fields.note.value,
+    fields.start.value, fields.end.value, document.querySelector("#entry-next-day").getAttribute("aria-pressed")]);
+}
+
 function resetEntryForm(defaultStart) {
   const form = document.querySelector("#entry-form");
   form.reset();
@@ -1261,6 +1331,7 @@ function resetEntryForm(defaultStart) {
   document.querySelector("#entry-title").textContent = "新增时间片";
   document.querySelector("#entry-delete").disabled = true;
   document.querySelector(".calendar-editing")?.classList.remove("calendar-editing");
+  entryBaseline = entrySnapshot();
 }
 
 function setEntryNextDay(active) {
@@ -1276,6 +1347,7 @@ function fillForm(entry) {
   form.elements.start.value = entry.start;
   form.elements.end.value = entry.end;
   setEntryNextDay(Boolean(entry.endNextDay));
+  entryBaseline = entrySnapshot();
 }
 
 function editRecord(id) {
@@ -1509,16 +1581,36 @@ function bindEntryForm() {
   form.elements.end.addEventListener("change", normalizeEnd);
   document.querySelector("#entry-delete").onclick = () => deleteRecord(form.elements.recordId.value);
   view.addEventListener("click", (event) => {
-    if (!event.target.closest("[data-booking], [data-record-id], #entry-form, #timeline-side-tree, #timeline-splitter, #timeline-form-splitter, #timeline-date")) cancelEdit();
+    if (!event.target.closest("[data-booking], [data-record-id], #entry-form, #timeline-side-tree, #timeline-splitter, #timeline-form-splitter, #date-nav")) cancelEdit();
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && view.classList.contains("active") && !document.querySelector("dialog[open]")) cancelEdit();
   });
   form.elements.date.addEventListener("change", () => {
-    if (!form.elements.date.value) return;
+    if (!form.elements.date.value || form.elements.recordId.value) return;
     date.value = form.elements.date.value;
     refreshUi({ recordsOnly: true });
   });
+  async function navigateTo(day) {
+    if (!day || day === date.value || saving || loading) return;
+    const editingNewDate = form.elements.recordId.value && form.elements.date.value !== date.value;
+    if ((editingNewDate || entrySnapshot() !== entryBaseline) &&
+        !(await showMessage("切换日期会放弃尚未保存的修改，继续吗？", true))) return;
+    date.value = day;
+    resetEntryForm();
+    refreshUi();
+  }
+  date.onchange = () => {
+    const day = date.value;
+    date.value = date.dataset.current;
+    void navigateTo(day);
+  };
+  document.querySelector("#date-nav").onclick = (event) => {
+    const button = event.target.closest("[data-step]");
+    if (!button) return;
+    const step = Number(button.dataset.step);
+    void navigateTo(step ? shiftDate(date.value, step) : todayString());
+  };
 
   const splitter = document.querySelector("#timeline-form-splitter");
   const main = document.querySelector("#timeline-main");
@@ -1528,7 +1620,7 @@ function bindEntryForm() {
   let resize;
   splitter.onpointerdown = (event) => {
     if (event.button !== 0) return;
-    resize = { y: event.clientY, height: form.offsetHeight };
+    resize = { y: event.clientY, height: form.getBoundingClientRect().height };
     splitter.setPointerCapture(event.pointerId);
     event.preventDefault();
   };
@@ -1537,7 +1629,7 @@ function bindEntryForm() {
     main.style.setProperty("--entry-height", `${resize.height + resize.y - event.clientY}px`);
   };
   splitter.onpointerup = () => {
-    if (resize) localStorage.setItem(key, String(form.offsetHeight));
+    if (resize) localStorage.setItem(key, String(form.getBoundingClientRect().height));
   };
   splitter.onlostpointercapture = () => { resize = null; };
 
@@ -1570,6 +1662,7 @@ function availableTodo(node) {
   return node?.kind === "task" && taskType(node) === "todo" && !taskStatus(node);
 }
 
+let historyDays = 7;
 function renderPlan() {
   const sort = localStorage.getItem(PLAN_SORT_KEY) ?? "priority";
   const today = todayString();
@@ -1590,6 +1683,8 @@ function renderPlan() {
 
   function row(node, inPool) {
     const name = escapeHtml(node.name);
+    const completedDate = node.done ? new Date(node.completedAt) : null;
+    const completedTime = completedDate ? `<small title="完成时间">${formatDate(completedDate).slice(5)} ${clockTime(completedDate)}</small>` : "";
     const priority = PRIORITIES.includes(node.priority) ? " tree-priority-" + node.priority : "";
     const deadline = deadlineStatus(node.deadline, Boolean(taskStatus(node)));
     const path = node.parentId === null ? "未整理" : nodePath(node.id).slice(0, -1).map((entry) => entry.name).join(" / ");
@@ -1597,7 +1692,7 @@ function renderPlan() {
       ${!node.fixed ? `<input class="tree-complete" type="checkbox" aria-label="完成：${name}"${node.done ? " checked" : ""} />` : ""}
       <span class="plan-name"><span class="${node.done ? "tree-done" : ""}">${name}</span>${node.fixed ? "" : `<small>${escapeHtml(path)}${node.booking ? ` · ${node.booking.date === today ? "" : node.booking.date + " "}${node.booking.start}–${node.booking.end}` : ""}</small>`}</span>
       ${deadline ? `<span class="tree-deadline tree-deadline-${deadline.kind}">${deadline.text}</span>` : ""}
-      ${node.fixed ? "<small>常驻</small>" : node.booking ? "<small>日程</small>" : node.done ? "" : `<button type="button" class="text-button" data-action="${inPool ? "plan-add" : "plan-remove"}" aria-label="${inPool ? "加入今日规划" : "移出今日规划"}">${inPool ? "→" : "×"}</button>`}
+      ${node.fixed ? "<small>常驻</small>" : node.done ? completedTime : node.booking ? "<small>日程</small>" : `<button type="button" class="text-button" data-action="${inPool ? "plan-add" : "plan-remove"}" aria-label="${inPool ? "加入今日规划" : "移出今日规划"}" title="${inPool ? "加入今日规划" : "移出今日规划"}">${inPool ? "→" : "×"}</button>`}
     </div>`;
   }
 
@@ -1624,24 +1719,29 @@ function renderPlan() {
   }
   document.querySelector("#plan-pool").innerHTML = poolHtml;
 
-  const completed = planned.filter((node) => node.done);
   const planRows = (nodes) => nodes.map((node) => row(node, false)).join("");
-  const others = state.nodes.filter((node) => node.kind === "task" && !plannedIds.has(node.id) &&
+  const tasks = state.nodes.filter((node) => node.kind === "task" &&
     !nodePath(node.id).some((entry) => entry.archived));
-  const overdue = others.filter((node) => node.booking?.date < today && !node.done);
-  const cutoff = shiftDate(today, -6);
-  const history = others.filter((node) => {
-    if (!node.done || !node.completedAt || !Number.isFinite(Date.parse(node.completedAt))) return false;
-    const day = formatDate(new Date(node.completedAt));
-    return day >= cutoff && day <= today;
-  });
-  document.querySelector("#plan-history").innerHTML = history.length ?
-    `<details class="tree-completed"><summary>7天内完成（${history.length}）</summary>${planRows(history)}</details>` : "";
+  const overdue = tasks.filter((node) => node.booking?.date < today && !node.done);
+  const finished = tasks.filter((node) => node.done && Number.isFinite(Date.parse(node.completedAt)))
+    .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt));
+  const completionDay = (node) => formatDate(new Date(node.completedAt));
+  const completed = finished.filter((node) => completionDay(node) === today);
+  const cutoff = shiftDate(today, -historyDays);
+  const history = finished.filter((node) => completionDay(node) >= cutoff && completionDay(node) < today);
+  const container = document.querySelector("#plan-history");
+  const open = container.querySelector("details")?.open;
+  container.innerHTML = `<details class="tree-completed" ${open ? "open" : ""}>
+    <summary title="不含今天，按完成时间倒序排列">历史完成（${history.length}）</summary>
+    <div class="history-controls"><select aria-label="历史完成范围" title="不含今天">
+      <option value="7">近 7 天</option><option value="30">近 30 天</option>
+    </select></div>
+    ${planRows(history) || '<p class="plan-hint">这段时间没有完成记录</p>'}</details>`;
+  container.querySelector("select").value = String(historyDays);
   document.querySelector("#plan-list").innerHTML = row(getNode("task-temp"), false) +
     planRows(planned.filter((node) => !node.done)) +
     (completed.length ? `<details class="tree-completed"><summary>今日完成（${completed.length}）</summary>${planRows(completed)}</details>` : "") +
-    (overdue.length ? `<details open class="tree-completed"><summary>待确认日程（${overdue.length}）</summary>${planRows(overdue)}</details>` : "") +
-    (planned.length || overdue.length ? "" : '<p class="plan-hint">从左边拖入或点 → 加入今天要做的事</p>');
+    (overdue.length ? `<details open class="tree-completed"><summary>待确认日程（${overdue.length}）</summary>${planRows(overdue)}</details>` : "");
 }
 
 // 项目排列时：TODO 不多于该数量默认展开各项目，否则默认收起；手动展开/收起保持到下次切换排序。
@@ -1673,6 +1773,11 @@ function bindPlan(editTask, changeCompletion, saveNodes) {
   const dragType = "application/x-daily-plan-task";
   const removeType = "application/x-daily-plan-remove";
   const poolCard = pool.closest(".plan-card");
+  document.querySelector("#plan-history").onchange = (event) => {
+    if (!event.target.matches("select")) return;
+    historyDays = Number(event.target.value);
+    renderPlan();
+  };
 
   function changePlan(id, add) {
     const today = todayString();
@@ -2192,11 +2297,6 @@ function bindEvents() {
   bindTree();
   bindTimelineTree();
 
-  document.querySelector("#timeline-date").addEventListener("change", () => {
-    resetEntryForm();
-    refreshUi();
-  });
-
   document.querySelectorAll("#stats-view .segmented button").forEach((button) => {
     button.addEventListener("click", () => {
       document.querySelectorAll("#stats-view .segmented button").forEach((item) => {
@@ -2270,9 +2370,8 @@ function ballElapsed(records, now = new Date()) {
 function refreshMini() {
   const now = new Date();
   const date = formatDate(now);
-  const records = state.records.filter((record) => record.date === date);
   document.querySelector("#mini-summary").textContent =
-    `${Number(date.slice(5, 7))}/${Number(date.slice(8))} 周${"日一二三四五六"[new Date(`${date}T00:00`).getDay()]} · 已记 ${formatDetailedDuration(allocateMinutes(records).total)}`;
+    `${Number(date.slice(5, 7))}/${Number(date.slice(8))} 周${"日一二三四五六"[new Date(`${date}T00:00`).getDay()]} · 已记 ${formatDetailedDuration(Math.round(allocateRange({ start: date, end: date }).total))}`;
   document.querySelector("#mini-ball").textContent = ballElapsed(state.records, now);
   document.querySelector("#timeline-date").value = date;
   quickRecord.refresh();

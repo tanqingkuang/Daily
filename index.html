@@ -23,6 +23,7 @@
               <span class="version-badge">V1.1.6</span>
             </div>
             <p>计划 · 执行 · 检查 · 处理</p>
+            <p class="eyebrow" aria-label="今天"></p>
           </div>
         </div>
 
@@ -57,8 +58,7 @@
       <main class="main">
         <header class="topbar">
           <div>
-            <p class="eyebrow">正在读取日期</p>
-            <h2 id="view-motto">不积跬步无以至千里</h2>
+            <h2 id="view-motto">逝者如斯夫，不舍昼夜</h2>
           </div>
         </header>
 
@@ -90,8 +90,10 @@
 
         <section class="view" id="work-items-view" aria-label="工作树">
           <div class="stat-panel">
-            <button class="primary-button" type="button" id="add-task"><i data-lucide="plus"></i>新建工作项</button>
-            <button class="secondary-button" type="button" id="add-direction">新建方向</button>
+            <div class="work-tree-actions">
+              <button class="primary-button" type="button" id="add-task"><i data-lucide="plus"></i>新建工作项</button>
+              <button class="secondary-button" type="button" id="add-direction">新建方向</button>
+            </div>
             <div id="work-map"></div>
             <div id="tree-menu" role="group" aria-label="工作树操作" hidden></div>
           </div>
@@ -156,14 +158,17 @@
             <div id="timeline-main">
               <div id="timeline-upper">
                 <div class="section-head">
-                  <div>
-                    <h3>时间线</h3>
-                    <p id="timeline-summary"></p>
+                  <p id="timeline-summary"></p>
+                  <div id="date-nav" role="group" aria-label="切换工作日">
+                    <button type="button" data-step="-1" class="icon-button" title="前一天"><i data-lucide="chevron-left"></i></button>
+                    <label class="date-filter">
+                      <input type="date" id="timeline-date" aria-label="时间线日期" />
+                      <span id="weekday"></span>
+                    </label>
+                    <button type="button" data-step="1" class="icon-button" title="后一天"><i data-lucide="chevron-right"></i></button>
+                    <span id="relative-week"></span>
+                    <button type="button" class="secondary-button" data-step="0" title="回到今天">今天</button>
                   </div>
-                  <label class="date-filter">
-                    <i data-lucide="calendar-days"></i>
-                    <input type="date" id="timeline-date" aria-label="时间线日期" />
-                  </label>
                 </div>
                 <div id="timeline-list"></div>
               </div>
@@ -175,7 +180,7 @@
                 <div class="field-grid">
                   <div class="field wide">
                     <span>工作项</span>
-                    <div><strong id="entry-task-path"></strong> <small>在右侧工作树里单击更换</small></div>
+                    <div><strong id="entry-task-path"></strong> <small title="单击工作项或双击项目名称更换归属">在右侧工作树中更换</small></div>
                     <div id="entry-plan-chips" class="plan-chips" aria-label="今日规划快捷选择"></div>
                     <input type="hidden" name="taskId" />
                   </div>
@@ -228,10 +233,6 @@
 
         <section class="view" id="stats-view" aria-label="统计分析">
           <div class="section-head">
-            <div>
-              <h3>统计分析</h3>
-              <p>按日、周、月、季度或自定义时间范围统计，可勾选筛选导出内容。</p>
-            </div>
             <div class="analysis-actions">
               <div class="segmented" role="tablist" aria-label="统计范围">
                 <button class="active" type="button" data-range="day">本日</button>
@@ -240,7 +241,7 @@
                 <button type="button" data-range="quarter">本季度</button>
                 <button type="button" data-range="custom">自定义</button>
               </div>
-              <button class="primary-button" type="button" id="export-report">
+              <button class="primary-button" type="button" id="export-report" title="仅导出勾选范围内的时间片">
                 <i data-lucide="download"></i>
                 <span>导出</span>
               </button>

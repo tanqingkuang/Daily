@@ -278,7 +278,7 @@ button {
 }
 
 .topbar {
-  margin-bottom: 24px;
+  margin-bottom: 16px;
 }
 
 .eyebrow {
@@ -843,7 +843,7 @@ th {
   margin-top: 14px;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 979px) {
   .app-shell {
     grid-template-columns: 1fr;
   }
@@ -1076,6 +1076,7 @@ body.mini-mode {
   margin-top: 8px;
 }
 
+.work-tree-actions { display: flex; align-items: center; gap: 8px; }
 #work-map { margin-top: 12px; }
 .tree-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; }
 .tree-direction { background: #f1f5f9; }
@@ -1607,6 +1608,12 @@ details[open] > summary.timeline-tree-row::before {
   margin-bottom: 8px;
 }
 
+@media (min-width: 980px) and (max-width: 1120px) {
+  .app-shell { grid-template-columns: 234px minmax(0, 1fr); }
+  .sidebar { padding-inline: 12px; }
+  .main { padding: 18px; }
+}
+
 #timeline-list,
 #entry-form,
 #timeline-tree-rows {
@@ -1689,8 +1696,23 @@ button.timeline-tree-row[aria-pressed="true"] {
 #stats-work-table .stats-level-2 .stats-tree-name { padding-left: 60px; background: linear-gradient(#cbd5e1, #cbd5e1) 44px 0 / 1px 100% no-repeat; }
 #stats-work-table .stats-tree-name { min-width: 240px; }
 /* 时间管理页精简：去掉日期行、「时间线」小标题、表单标题和字段标题；日期/开始/结束的标签与输入框同一行。 */
-.main:has(#timeline-view.active) .eyebrow { display: none; }
-#timeline-upper .section-head h3 { display: none; }
+.brand .eyebrow { font-size: 12px; font-variant-numeric: tabular-nums; }
+#timeline-upper .section-head { flex-wrap: wrap; gap: 6px; }
+#timeline-summary { margin: 0; }
+#date-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+#date-nav .date-filter { min-height: 32px; padding: 0 7px; gap: 4px; }
+#date-nav .date-filter:focus-within { border-color: var(--blue); }
+#timeline-date { min-width: 0; width: 122px; font-size: 13px; }
+#date-nav button { min-height: 32px; height: 32px; font-size: 13px; padding: 0 8px; }
+#date-nav .icon-button { width: 32px; padding: 0; }
+#date-nav button:enabled:hover { background: #dceeff; }
+#date-nav button:disabled { opacity: .55; cursor: default; }
+#relative-week { font-size: 12px; text-align: center; min-width: 44px; color: #1769aa; }
+#stats-view .analysis-actions { width: 100%; justify-content: space-between; }
+#plan-history select { padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: white; font-size: 12px; }
+#plan-history > details { position: relative; }
+#plan-history > details[open] > summary { margin-right: 96px; line-height: 26px; }
+#plan-history .history-controls { position: absolute; top: 4px; right: 8px; display: flex; align-items: center; height: 26px; }
 #entry-form .panel-header { display: none; }
 #entry-form .field.wide > span { display: none; }
 #entry-form > .field-grid > label.field > span { display: none; }

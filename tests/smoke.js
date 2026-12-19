@@ -80,6 +80,29 @@ async function main() {
     assert.strictEqual(lastSaved.nodes[0].order, 19);
 
     const today = await page.evaluate(() => todayString());
+    assert.deepStrictEqual(await page.evaluate(() =>
+      ["2027-01-03", "2026-12-27", "2026-12-20", "2026-11-29", "2027-01-04"]
+        .map((day) => weekLabel(day, "2026-12-28").label)
+    ), ["本周", "上周", "2周前", "5周前", "下周"]);
+    const navDate = page.locator("#timeline-date");
+    const sidebarToday = await page.locator(".sidebar .eyebrow").textContent();
+    await navDate.fill("2027-01-01");
+    await page.click('[data-step="-1"]');
+    assert.equal(await navDate.inputValue(), "2026-12-31");
+    assert.equal(await page.textContent("#weekday"), "周四");
+    assert.equal(await page.locator(".sidebar .eyebrow").textContent(), sidebarToday);
+    await page.click('[data-step="1"]');
+    assert.equal(await navDate.inputValue(), "2027-01-01");
+    await entry(page, "content").fill("保留草稿");
+    await page.click('[data-step="-1"]');
+    await page.click('#message-dialog [value="cancel"]');
+    assert.equal(await navDate.inputValue(), "2027-01-01");
+    assert.equal(await entry(page, "content").inputValue(), "保留草稿");
+    await page.click('[data-step="-1"]');
+    await page.click('#message-dialog [value="ok"]');
+    await page.click('[data-step="0"]');
+    assert.equal(await navDate.inputValue(), today);
+    assert(await page.locator('[data-step="0"]').isDisabled());
     const allocations = await page.evaluate(() => {
       const allocate = (times) => {
         const records = times.map(([start, end]) => ({ start, end }));
@@ -394,7 +417,7 @@ async function main() {
     assert.strictEqual(await reviewTask.getByRole("checkbox").count(), 0);
     async function toggleTodo(id, done) {
       await switchView(page, "plan");
-      const parent = page.locator(done ? "#plan-pool" : "#plan-history");
+      const parent = page.locator(done ? "#plan-pool" : "#plan-list");
       if (!done) await parent.locator("summary").click();
       await parent.locator(`[data-node="${id}"] input`).click();
       await page.waitForFunction(({ id, done }) => Boolean(getNode(id).done) === done, { id, done });
@@ -883,6 +906,19 @@ async function main() {
     await side.waitFor({ state: "visible" });
 
     const project = side.locator('[data-tree-kind="project"][data-tree-id="meeting"] > summary');
+    const projectName = project.locator("span").first();
+    const initialTask = await entry(page, "taskId").inputValue();
+    const isOpen = () => project.evaluate((row) => row.parentElement.open);
+    const wasOpen = await isOpen();
+    await projectName.click();
+    await page.waitForFunction((open) => document.querySelector('summary[data-project-id="meeting"]').parentElement.open !== open, wasOpen);
+    assert.equal(await isOpen(), !wasOpen);
+    assert.equal(await entry(page, "taskId").inputValue(), initialTask);
+    await projectName.dblclick();
+    await page.waitForTimeout(300);
+    assert.equal(await isOpen(), !wasOpen);
+    assert.equal(await entry(page, "taskId").inputValue(), "meeting");
+    await selectTreeTask(page, "task-temp");
     const target = side.locator('[data-task-id="work-smoke-002"]');
     const firstDrag = page.locator('[data-record-id="drag-1"] [data-action="edit-record"]');
     const secondDrag = page.locator('[data-record-id="drag-2"] [data-action="edit-record"]');
@@ -903,6 +939,19 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll('[data-project="meeting"] [data-record-id]').length === 2);
     assert.deepStrictEqual(readDragRecords(), beforeDrag.map((record) => ({ ...record, taskId: "work-smoke-002", taskType: "todo" })));
     assert.strictEqual(await target.locator("[data-duration]").textContent(), "1.0h");
+    await search.fill("");
+    assert(await isOpen(), "清空搜索后保留手动展开状态");
+    await page.reload();
+    await page.waitForSelector(".app-shell:not([inert])");
+    await project.waitFor();
+    assert.equal(await isOpen(), false, "有工时的项目也应默认折叠");
+    assert.equal(await project.locator("[data-duration]").textContent(), "1.0h");
+    await search.fill("需求评审");
+    assert(await isOpen());
+    await search.fill("");
+    assert.equal(await isOpen(), false);
+    await projectName.click();
+    await target.waitFor();
     await firstDrag.click();
     assert.strictEqual(await entry(page, "recordId").inputValue(), "drag-1");
     assert.strictEqual(await entry(page, "note").inputValue(), "备注");
@@ -914,20 +963,24 @@ async function main() {
     await page.locator("#timeline-date").fill("2020-01-02");
     assert.strictEqual(await entry(page, "recordId").inputValue(), "");
     assert.strictEqual(await entry(page, "date").inputValue(), "2020-01-02");
+    assert(await isOpen(), "切换日期后保留手动展开状态");
     await selectTreeTask(page, "work-smoke-002");
+    await projectName.click();
+    await target.waitFor({ state: "hidden" });
     await entry(page, "content").fill("跨日期录入");
     await page.locator('#entry-form button[type="submit"]').click();
     await page.locator("#timeline-list [data-record-id]").waitFor();
     const crossDate = readDragRecords().find((record) => record.content === "跨日期录入");
     assert.strictEqual(crossDate.date, "2020-01-02");
     assert.strictEqual(crossDate.taskId, "work-smoke-002");
+    assert.equal(await isOpen(), false, "新增时间片后保留手动折叠状态");
 
     const readTimelineData = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));
     const miscTasks = () => readTimelineData().nodes.filter((node) =>
       node.kind === "task" && node.parentId === "meeting" && node.name === "零碎工作");
     assert.strictEqual(miscTasks().length, 0);
     for (const [content, start, end] of [["零碎记录一", "11:00", "11:15"], ["零碎记录二", "11:15", "11:30"]]) {
-      await project.click();
+      await project.locator("span").first().dblclick();
       assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通/产品/零碎工作");
       await entry(page, "start").fill(start);
       await entry(page, "end").fill(end);
@@ -1019,13 +1072,15 @@ async function main() {
     // 直接写测试文件，覆盖加载时修复而非保存时修复的路径。
     const recent = { ...fixture.nodes.at(-1), id: "recent", name: "近期完成", parentId: null,
       completedAt: new Date().toISOString() };
-    const old = { ...recent, id: "old", name: "七天前完成",
+    const yesterday = { ...recent, id: "yesterday", name: "昨日完成",
+      completedAt: new Date(Date.now() - 86400000).toISOString() };
+    const old = { ...recent, id: "old", name: "八天前完成",
       completedAt: new Date(Date.now() - 8 * 86400000).toISOString() };
     const reservation = { ...recent, id: "reservation", name: "只有预约", done: false,
       taskType: "schedule", booking: { date: today, start: "17:00", end: "18:00" } };
     const invalid = { ...reservation, id: "invalid", name: "预约损坏", booking: { date: today } };
     const sample = { ...dragRecords[0], id: "short", start: "09:00", end: "09:01" };
-    const raw = JSON.stringify({ ...fixture, nodes: [...fixture.nodes, recent, old, reservation, invalid],
+    const raw = JSON.stringify({ ...fixture, nodes: [...fixture.nodes, recent, yesterday, old, reservation, invalid],
       records: [sample, { ...sample, id: "later", start: "15:00", end: "15:30" }] });
     fs.writeFileSync(testDataFile, raw);
     await page.reload();
@@ -1034,11 +1089,16 @@ async function main() {
     await dialog.locator('[value="ok"]').click();
     await switchView(page, "plan");
     const history = page.locator("#plan-history");
-    await history.locator("summary").getByText("7天内完成（1）").click();
-    assert.deepEqual(await history.locator("[data-node]").evaluateAll((nodes) => nodes.map((node) => node.dataset.node)), ["recent"]);
-    await history.locator('[data-node="recent"] input').uncheck();
+    await list.getByText("今日完成（1）").click();
     await list.locator('[data-node="recent"]').waitFor();
-    assert(readPlanData().plans[today].includes("recent"));
+    await history.getByText("历史完成（1）").click();
+    const historyIds = () => history.locator("[data-node]").evaluateAll((nodes) => nodes.map((node) => node.dataset.node));
+    assert.deepEqual(await historyIds(), ["yesterday"]);
+    await history.locator("select").selectOption("30");
+    assert.deepEqual(await historyIds(), ["yesterday", "old"]);
+    await history.locator('[data-node="yesterday"] input').uncheck();
+    await list.locator('[data-node="yesterday"]').waitFor();
+    assert(readPlanData().plans[today].includes("yesterday"));
     assert.equal(readPlanData().nodes.find((node) => node.id === "invalid").taskType, undefined);
 
     await switchView(page, "work-items");
@@ -1099,6 +1159,39 @@ async function main() {
       document.querySelector("#timeline-date").value = date;
       return [allocateByDate(overnight).total, buildExportMarkdown().includes("翌日01:30")];
     }, today), [210, true]);
+
+    // 周日跨年到周一：两日总和、单日筛选、导出、项目分摊和时间线应一致。
+    const split = await page.evaluate(() => {
+      const start = "2023-12-31", end = "2024-01-01";
+      const a = { id: "a", date: start, start: "23:00", end: "01:00", endNextDay: true,
+        taskId: "work-smoke-002", content: "跨年", note: "" };
+      const b = { id: "b", date: end, start: "00:30", end: "02:00", taskId: "task-temp", content: "次日", note: "" };
+      state.records = [a, b];
+      const result = allocateByDate(state.records);
+      const triple = allocateByDate([a, b, { ...b, id: "c", end: "01:00" }]);
+      activeStatsRange = "day";
+      statsFilters.excludedTypes.clear();
+      statsFilters.excludedWorkItems.clear();
+      document.querySelector("#timeline-date").value = end;
+      renderStats();
+      renderTimeline();
+      const stats = document.querySelector("#stats-type-title").textContent;
+      const timeline = document.querySelector("#timeline-summary").textContent;
+      const exported = buildExportMarkdown();
+      const daily = [start, end].map((day) => allocateRange({ start: day, end: day }).total);
+      statsFilters.excludedWorkItems.add("meeting");
+      return {
+        daily, total: result.total, shares: [...result.byRecord.values()],
+        triple: [...triple.byRecord.values()], stats, timeline, exported, filtered: buildExportMarkdown(),
+      };
+    });
+    assert.deepStrictEqual(split.daily, [105, 75]);
+    assert.equal(split.total, 180);
+    assert.deepStrictEqual(split.shares, split.daily);
+    assert.deepStrictEqual(split.triple, [100, 70, 10]);
+    assert(split.stats.includes("1.3h") && split.exported.includes("总计：1.3h"));
+    assert(!split.exported.includes("跨年") && split.filtered.includes("总计：1.5h"));
+    assert(split.timeline.includes("实际记录 1.3h · 空白 0.0h"));
 
     assert.deepStrictEqual(errors, []);
   } finally {
