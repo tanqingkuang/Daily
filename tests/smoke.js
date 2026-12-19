@@ -389,12 +389,20 @@ async function main() {
     const completed = page.locator('.tree-completed[data-completed="node:meeting"]');
     await completed.getByText("已完成（1）", { exact: true }).waitFor();
     assert.strictEqual(await completed.evaluate((group) => group.open), false);
-    const reviewTask = page.locator('[data-node="work-smoke-002"]');
+    const reviewTask = page.locator('#work-map [data-node="work-smoke-002"]');
     const doneName = reviewTask.locator(".tree-name.tree-done");
-    const reviewCheckbox = reviewTask.getByRole("checkbox", { name: "完成：需求评审" });
+    assert.strictEqual(await reviewTask.getByRole("checkbox").count(), 0);
+    async function toggleTodo(id, done) {
+      await switchView(page, "plan");
+      const parent = page.locator(done ? "#plan-pool" : "#plan-history");
+      if (!done) await parent.locator("summary").click();
+      await parent.locator(`[data-node="${id}"] input`).click();
+      await page.waitForFunction(({ id, done }) => Boolean(getNode(id).done) === done, { id, done });
+      await switchView(page, "work-items");
+    }
     const persistedReview = () => JSON.parse(fs.readFileSync(testDataFile, "utf8")).nodes
       .find((node) => node.id === "work-smoke-002");
-    await reviewCheckbox.check();
+    await toggleTodo("work-smoke-002", true);
     await completed.getByText("已完成（2）", { exact: true }).click();
     await completed.locator('[data-node="work-smoke-002"]').waitFor();
     await doneName.waitFor();
@@ -406,7 +414,7 @@ async function main() {
     assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通/产品/需求评审（已完成）");
     await page.keyboard.press("Escape");
     await switchView(page, "work-items");
-    await reviewCheckbox.uncheck();
+    await toggleTodo("work-smoke-002", false);
     await doneName.waitFor({ state: "detached" });
     await completed.getByText("已完成（1）", { exact: true }).waitFor();
     await completed.locator('[data-node="work-smoke-002"]').waitFor({ state: "detached" });
@@ -455,9 +463,9 @@ async function main() {
     async function createNode(target, name, action) {
       if (action) await treeAction(target, action);
       else await target.click();
-      await page.locator("#tree-dialog [name=name]").fill(name);
-      await page.locator("#tree-dialog [type=submit]").click();
-      const row = page.locator(".tree-row").filter({ hasText: name });
+      await page.locator("dialog[open] [name=name]").fill(name);
+      await page.locator("dialog[open] [type=submit]").click();
+      const row = page.locator("#work-map .tree-row").filter({ hasText: name });
       await row.waitFor();
       return row;
     }
@@ -474,7 +482,7 @@ async function main() {
     await projectRow.locator(".tree-toggle").click();
     const taskRow = await createNode(projectRow, "录入测试", "新建工作项");
     const taskId = await taskRow.getAttribute("data-node");
-    const renamed = page.locator(`[data-node="${taskId}"]`);
+    const renamed = page.locator(`#work-map [data-node="${taskId}"]`);
     const persistedTask = () => JSON.parse(fs.readFileSync(testDataFile, "utf8")).nodes.find((node) => node.id === taskId);
     const taskDialog = page.locator("#task-dialog");
     const taskName = taskDialog.getByRole("textbox", { name: "名称" });
@@ -503,7 +511,7 @@ async function main() {
     await taskDialog.getByRole("button", { name: "取消", exact: true }).click();
     assert.strictEqual(persistedTask().name, "录入测试");
 
-    const fixedTask = page.locator('[data-node="task-temp"]');
+    const fixedTask = page.locator('#work-map [data-node="task-temp"]');
     assert.strictEqual(await fixedTask.getByRole("checkbox").count(), 0);
     await fixedTask.locator(".tree-name").dblclick();
     assert(!(await taskDialog.isVisible()));
@@ -544,10 +552,10 @@ async function main() {
     assert(!Object.hasOwn(persistedTask(), "deadline"));
 
     const taskCompleted = page.locator(`.tree-completed[data-completed="node:${projectId}"]`);
-    await renamed.getByRole("checkbox").check();
+    await toggleTodo(taskId, true);
     await taskCompleted.getByText("已完成（1）", { exact: true }).click();
     await taskCompleted.locator(`[data-node="${taskId}"]`).waitFor();
-    await renamed.getByRole("checkbox").uncheck();
+    await toggleTodo(taskId, false);
     await taskCompleted.waitFor({ state: "detached" });
 
     assert.deepStrictEqual(await page.evaluate(() => {
@@ -908,6 +916,74 @@ async function main() {
     const crossDate = readDragRecords().find((record) => record.content === "跨日期录入");
     assert.strictEqual(crossDate.date, "2020-01-02");
     assert.strictEqual(crossDate.taskId, "work-smoke-002");
+
+    await switchView(page, "work-items");
+    await treeAction(page.locator("[data-floating]"), "新建浮动工作项");
+    await taskName.fill("周会");
+    await taskDialog.locator('[data-type="schedule"]').click();
+    assert(await taskPriority.isHidden());
+    await taskDialog.locator("[name=start]").fill("13:00");
+    await taskDialog.locator("[name=end]").fill("14:00");
+    await saveTask.click();
+    await taskDialog.waitFor({ state: "hidden" });
+    const meetingId = readPlanData().nodes.find((node) => node.name === "周会").id;
+    const bookingRow = `[data-node="${meetingId}"]`;
+    const count = readDragRecords().length;
+    await switchView(page, "timeline");
+    await page.locator("#timeline-date").fill(today);
+    const booking = page.locator("[data-booking]");
+    await booking.click();
+    await taskDialog.locator("[name=end]").fill("14:30");
+    await saveTask.click();
+    await booking.getByText(/14:30/).waitFor();
+    assert.strictEqual(readDragRecords().length, count);
+    await switchView(page, "plan");
+    assert.strictEqual(await pool.locator(bookingRow).count(), 0);
+    const booked = list.locator(bookingRow);
+    for (const done of [true, false, true]) {
+      if (!done) await list.locator("details.tree-completed summary").first().click();
+      await booked.getByRole("checkbox").click();
+      await page.waitForFunction(({ id, done }) => Boolean(getNode(id).done) === done, { id: meetingId, done });
+      assert.strictEqual(readDragRecords().length, count + 1);
+    }
+    const savedBooking = readPlanData().nodes.find((node) => node.id === meetingId);
+    assert(savedBooking.completedAt);
+    assert.strictEqual(savedBooking.originalBooking.end, "14:00");
+    assert.strictEqual(readDragRecords().at(-1).end, "14:30");
+    await switchView(page, "timeline");
+    assert.strictEqual(await booking.count(), 0);
+    await switchView(page, "work-items");
+    await page.locator("#work-map [data-completed]").filter({ has: page.locator(bookingRow) }).locator("summary").click();
+    await page.locator("#work-map " + bookingRow + " .tree-name").dblclick();
+    await taskDialog.locator('[data-type="standing"]').click();
+    await saveTask.click();
+    await dialog.locator('[value="ok"]').click();
+    await taskDialog.waitFor({ state: "hidden" });
+    await switchView(page, "plan");
+    assert.strictEqual(await page.locator("#plan-view " + bookingRow).count(), 0);
+    assert.strictEqual(readDragRecords().at(-1).taskType, "schedule");
+    await switchView(page, "timeline");
+    await search.fill("");
+    await selectTreeTask(page, meetingId);
+    await entry(page, "content").fill("临时答疑");
+    await page.locator('#entry-form button[type="submit"]').click();
+    await page.waitForFunction(() => state.records.at(-1).content === "临时答疑");
+    assert.strictEqual(readDragRecords().at(-1).taskType, "standing");
+
+    await switchView(page, "work-items");
+    await treeAction(page.locator("[data-floating]"), "新建浮动工作项");
+    await taskName.fill("取消测试");
+    await taskDialog.locator('[data-type="schedule"]').click();
+    await taskDialog.locator("[name=start]").fill("16:00");
+    await taskDialog.locator("[name=end]").fill("16:30");
+    await saveTask.click();
+    await taskDialog.waitFor({ state: "hidden" });
+    await switchView(page, "timeline");
+    await booking.click();
+    await page.locator("#cancel-booking").click();
+    await dialog.locator('[value="ok"]').click();
+    await booking.waitFor({ state: "detached" });
+    assert.strictEqual(readDragRecords().length, count + 2);
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();

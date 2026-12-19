@@ -1127,6 +1127,23 @@ body.mini-mode {
 #task-dialog form { display: grid; gap: 14px; }
 #task-dialog h3 { margin: 0; color: #64748b; font-size: 14px; }
 #task-dialog .task-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.task-types { position: relative; }
+.task-types [role="tooltip"] {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--text);
+  color: white;
+  font-size: 13px;
+  line-height: 18px;
+}
+.task-types button:hover + [role="tooltip"],
+.task-types:not(:has(button:hover)) button:focus-visible + [role="tooltip"] {
+  display: block;
+}
 #task-dialog .task-pills button {
   padding: 5px 9px;
   border: 1px solid #e8edf2;
@@ -1175,7 +1192,7 @@ body.mini-mode {
   font-size: 13px;
 }
 #task-dialog .task-date-picker { position: relative; }
-#task-dialog input[type="date"] {
+#task-dialog .task-date-picker input[type="date"] {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1184,6 +1201,27 @@ body.mini-mode {
   pointer-events: none;
 }
 #task-dialog .item-actions { justify-content: flex-end; margin-top: 4px; }
+#task-dialog form [hidden] { display: none; }
+#booking-fields {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+#booking-fields input { padding: 6px; font-size: 13px; }
+#cancel-booking { margin-right: auto; }
+.task-symbol { display: inline-flex; color: var(--muted); }
+.task-symbol svg { width: 16px; height: 16px; }
+.task-symbol.schedule, .booking-time { color: var(--blue); }
+.task-symbol.standing { color: var(--green); }
+.booking-time { font-size: 12px; font-variant-numeric: tabular-nums; }
+.calendar-record.booking {
+  border: 2px dashed var(--record-color);
+  background: color-mix(in srgb, var(--record-color) 7%, white);
+}
 #task-dialog .secondary-button { border-color: transparent; background: transparent; }
 .tree-floating-name { font-size: 16px; font-weight: 700; }
 .tree-badge { font-size: 12px; color: #92400e; background: #fef3c7; border-radius: 999px; padding: 1px 8px; }

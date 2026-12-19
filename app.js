@@ -360,6 +360,24 @@ function pathLabel(taskId) {
   return [...(path.length === 1 ? ["未整理"] : []), ...path.map((node) => node.name)].join(" / ");
 }
 
+function taskType(node) {
+  return node.fixed ? "standing" : node.taskType ?? "todo";
+}
+
+function taskSymbol(node) {
+  const type = taskType(node);
+  const [icon, title] = { todo: ["list-todo", "待办项"], schedule: ["calendar-days", "日程项"],
+    standing: ["infinity", "常驻项"] }[type];
+  return `<span class="task-symbol ${type}" title="${title}" aria-label="${title}"><i data-lucide="${icon}"></i></span>`;
+}
+
+function plannedTasks(date) {
+  const todos = (state.plans[date] ?? []).map(getNode).filter((node) => node && taskType(node) === "todo");
+  const bookings = state.nodes.filter((node) => node.booking?.date === date && taskType(node) === "schedule")
+    .sort((a, b) => a.booking.start.localeCompare(b.booking.start));
+  return [...bookings, ...todos].filter((node) => !nodePath(node.id).some((entry) => entry.archived));
+}
+
 function taskStatus(task) {
   if (nodePath(task.id).some((node) => node.archived)) return "（已归档）";
   return task.done ? "（已完成）" : "";
@@ -600,7 +618,7 @@ function renderEntryTasks(preferredId) {
 
 // 新增时间片上方列出今日规划快捷项。
 function renderPlanChips(chips, choose) {
-  const tasks = [getNode("task-temp"), ...(state.plans[todayString()] ?? []).map(getNode)]
+  const tasks = [getNode("task-temp"), ...plannedTasks(todayString())]
     .filter((node) => node?.kind === "task" && !taskStatus(node));
   chips.innerHTML = tasks.map((node) =>
     `<button type="button" class="plan-chip" data-task-id="${escapeHtml(node.id)}" title="${escapeHtml(pathLabel(node.id))}">${escapeHtml(nodePath(node.id).map((entry) => entry.name).join("/"))}</button>`).join("");
@@ -654,9 +672,10 @@ function renderWorkItems() {
     return `<div class="tree-node">
       <div class="tree-row tree-${kind}${priority ? " tree-priority-" + priority : ""}" data-node="${escapeHtml(id)}" draggable="${kind !== "direction" && !node.fixed}">
         ${expandable ? `<button type="button" class="text-button tree-toggle" aria-expanded="${open}" aria-label="${open ? "折叠" : "展开"}" data-action="tree-toggle" data-id="${escapeHtml(id)}">${open ? "▾" : "▸"}</button>` : ""}
-        ${!expandable && !node.fixed ? `<input type="checkbox" class="tree-complete" aria-label="完成：${escapeHtml(node.name)}"${node.done ? " checked" : ""} />` : ""}
+        ${expandable ? "" : taskSymbol(node)}
         ${kind === "project" ? '<span class="tree-project-icon" aria-hidden="true">📁</span>' : ""}
         <span class="tree-name${node.done ? " tree-done" : ""}" title="${escapeHtml(node.description ?? "")}">${escapeHtml(node.name)}</span>
+        ${node.booking ? `<small class="booking-time">${escapeHtml(node.booking.date)} ${escapeHtml(node.booking.start)}–${escapeHtml(node.booking.end)}</small>` : ""}
         <span class="tree-duration">${formatReportDuration(totals.get(id) ?? 0)}</span>
         ${deadline ? `<span class="tree-deadline tree-deadline-${deadline.kind}">${deadline.text}</span>` : ""}
         ${expandable ? `<button type="button" class="text-button tree-add" data-action="tree-plus" data-id="${escapeHtml(id)}" aria-label="${kind === "direction" ? "新建项目" : "新建工作项"}" title="${kind === "direction" ? "新建项目" : "新建工作项"}">+</button>` : ""}
@@ -675,6 +694,7 @@ function renderWorkItems() {
     </div>
     ${open ? `<div class="tree-children">${branch(nodeChildren("task", null), FLOATING)}</div>` : ""}` +
     branch(nodeChildren("direction", null), ROOT);
+  window.lucide?.createIcons();
 }
 
 const timelineSelection = new Set();
@@ -722,7 +742,7 @@ function renderTimelineTree() {
   }).join("");
   const floating = nodeChildren("task", null).filter(visible)
     .filter((task) => matches("未整理") || matches(task.name)).map((task) => taskRow(task)).join("");
-  const planned = (state.plans[todayString()] ?? []).map(getNode).filter(visible)
+  const planned = plannedTasks(todayString()).filter(visible)
     .filter((task) => task.id !== "task-temp").map((task) => {
       const name = nodePath(task.id).map((node) => node.name).join("/");
       return matches(name) ? taskRow(task, name) : "";
@@ -864,7 +884,8 @@ function bindTimelineTree() {
     const changed = new Set(timelineDragged.filter((record) => record.taskId !== taskId));
     timelineDragged = [];
     if (changed.size && await saveChanges({
-      records: state.records.map((record) => changed.has(record) ? { ...record, taskId } : record),
+      records: state.records.map((record) => changed.has(record)
+        ? { ...record, taskId, bookingId: getNode(taskId).bookingId } : record),
     })) {
       const form = document.querySelector("#entry-form");
       const previous = [...changed].find((record) => record.id === form.elements.recordId.value);
@@ -880,7 +901,10 @@ function renderTimeline() {
   const records = state.records.filter((record) => record.date === date);
   const form = document.querySelector("#entry-form");
   if (form.elements.recordId.value && !records.some((record) => record.id === form.elements.recordId.value)) resetEntryForm();
-  const blocks = records.map((record) => {
+  // 预约只参与排版，不进入实际工时、统计或导出。
+  const reservations = plannedTasks(date).filter((task) => task.booking && !task.done)
+    .map((task) => ({ ...task.booking, taskId: task.id, reservation: true }));
+  const blocks = [...records, ...reservations].map((record) => {
     const start = timeMinute(record.start);
     return { record, start, end: Math.max(start, timeMinute(record.end)) };
   }).sort((a, b) => a.start - b.start);
@@ -892,8 +916,10 @@ function renderTimeline() {
   renderTimelineTree();
   const first = blocks[0]?.start ?? 0;
   const last = blocks.reduce((end, block) => Math.max(end, block.end), first);
+  const actual = blocks.filter(({ record }) => !record.reservation);
+  const span = actual.length ? actual.reduce((max, block) => Math.max(max, block.end), 0) - actual[0].start : 0;
   document.querySelector("#timeline-summary").textContent =
-    `实际记录 ${(total / 60).toFixed(1)}h · 空白 ${((last - first - total) / 60).toFixed(1)}h`;
+    `实际记录 ${(total / 60).toFixed(1)}h · 空白 ${((span - total) / 60).toFixed(1)}h`;
   if (!blocks.length) {
     list.innerHTML = '<div class="empty-state">这一天还没有记录。</div>';
     return;
@@ -954,7 +980,7 @@ function renderTimeline() {
       // 按显示高度（含最小高度）判断是否并排，避免短记录压住下一条。
       clusterEnd = Math.max(clusterEnd, visualEnd(block));
     }
-    const minutes = projectBlocks.reduce((sum, { record }) => sum + byRecord.get(record), 0);
+    const minutes = projectBlocks.reduce((sum, { record }) => sum + (byRecord.get(record) ?? 0), 0);
     const subtitle = [direction, formatDetailedDuration(Math.round(minutes))].filter(Boolean).join(" · ");
     const projectEntries = clusters.map((cluster) => {
       const columnEnds = [];
@@ -965,6 +991,14 @@ function renderTimeline() {
       }
       const width = 100 / columnEnds.length;
       return cluster.map(({ record, start, end, column }) => {
+        if (record.reservation) {
+          const task = getNode(record.taskId);
+          const label = escapeHtml(task.name);
+          return `<article class="calendar-record booking" style="top:${position(start)}px;height:${(end - start) * 1.6}px;left:${column * width}%;width:${width}%">
+            <button type="button" class="calendar-edit" data-booking="${escapeHtml(task.id)}" title="预约 · ${label}">
+              <strong>${escapeHtml(record.start)}–${escapeHtml(record.end)} · 预约</strong><span>${label}</span>
+            </button></article>`;
+        }
         const id = escapeHtml(record.id);
         const title = escapeHtml([pathLabel(record.taskId), record.content, record.note].filter(Boolean).join("\n"));
         return `<article class="calendar-record${record.id === form.elements.recordId.value ? " calendar-editing" : ""}" data-record-id="${id}" style="top:${position(start)}px;
@@ -1199,6 +1233,9 @@ async function saveRecord({ recordId: id, date, taskId, content, note, start, en
   }
 
   const record = {
+    ...original,
+    taskType: original?.taskType ?? taskType(task),
+    bookingId: original?.taskId === taskId ? original.bookingId : task.bookingId,
     id: id || nextId(date.replaceAll("-", ""), state.records),
     date, taskId, content: content.trim(), note: note.trim(), start, end,
   };
@@ -1333,7 +1370,7 @@ function bindEntryForm() {
   };
   document.querySelector("#entry-delete").onclick = () => deleteRecord(form.elements.recordId.value);
   view.addEventListener("click", (event) => {
-    if (!event.target.closest("[data-record-id], #entry-form, #timeline-side-tree, #timeline-splitter, #timeline-form-splitter, #timeline-date")) cancelEdit();
+    if (!event.target.closest("[data-booking], [data-record-id], #entry-form, #timeline-side-tree, #timeline-splitter, #timeline-form-splitter, #timeline-date")) cancelEdit();
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && view.classList.contains("active") && !document.querySelector("dialog[open]")) cancelEdit();
@@ -1388,13 +1425,13 @@ function firstOrder(parentId) {
 const PLAN_SORT_KEY = "daily-plan-sort";
 
 function availableTodo(node) {
-  return node?.kind === "task" && !node.fixed && !taskStatus(node);
+  return node?.kind === "task" && taskType(node) === "todo" && !taskStatus(node);
 }
 
 function renderPlan() {
   const sort = localStorage.getItem(PLAN_SORT_KEY) ?? "priority";
-  const planned = (state.plans[todayString()] ?? []).map(getNode)
-    .filter((node) => node?.kind === "task" && !node.fixed && !nodePath(node.id).some((entry) => entry.archived));
+  const today = todayString();
+  const planned = plannedTasks(today);
   const plannedIds = new Set(planned.map((node) => node.id));
   // 迁移生成的「未分类」只用于承接旧时间片，不作为 TODO 出现在池中。
   const pool = state.nodes.filter((node) => availableTodo(node) && !plannedIds.has(node.id) && node.name !== "未分类");
@@ -1415,11 +1452,11 @@ function renderPlan() {
     const priority = PRIORITIES.includes(node.priority) ? " tree-priority-" + node.priority : "";
     const deadline = deadlineStatus(node.deadline, Boolean(taskStatus(node)));
     const path = node.parentId === null ? "未整理" : nodePath(node.id).slice(0, -1).map((entry) => entry.name).join(" / ");
-    return `<div class="tree-row tree-task plan-row${priority}" data-node="${escapeHtml(node.id)}" draggable="${!node.fixed}">
-      ${!inPool && !node.fixed ? `<input class="tree-complete" type="checkbox" aria-label="完成：${name}"${node.done ? " checked" : ""} />` : ""}
-      <span class="plan-name"><span class="${node.done ? "tree-done" : ""}">${name}</span>${node.fixed ? "" : `<small>${escapeHtml(path)}</small>`}</span>
+    return `<div class="tree-row tree-task plan-row${priority}" data-node="${escapeHtml(node.id)}" draggable="${!node.fixed && !node.booking && !node.done}">
+      ${!node.fixed ? `<input class="tree-complete" type="checkbox" aria-label="完成：${name}"${node.done ? " checked" : ""} />` : ""}
+      <span class="plan-name"><span class="${node.done ? "tree-done" : ""}">${name}</span>${node.fixed ? "" : `<small>${escapeHtml(path)}${node.booking ? ` · ${node.booking.date === today ? "" : node.booking.date + " "}${node.booking.start}–${node.booking.end}` : ""}</small>`}</span>
       ${deadline ? `<span class="tree-deadline tree-deadline-${deadline.kind}">${deadline.text}</span>` : ""}
-      ${node.fixed ? "<small>常驻</small>" : `<button type="button" class="text-button" data-action="${inPool ? "plan-add" : "plan-remove"}" aria-label="${inPool ? "加入今日规划" : "移出今日规划"}">${inPool ? "→" : "×"}</button>`}
+      ${node.fixed ? "<small>常驻</small>" : node.booking ? "<small>日程</small>" : node.done ? "" : `<button type="button" class="text-button" data-action="${inPool ? "plan-add" : "plan-remove"}" aria-label="${inPool ? "加入今日规划" : "移出今日规划"}">${inPool ? "→" : "×"}</button>`}
     </div>`;
   }
 
@@ -1448,10 +1485,17 @@ function renderPlan() {
 
   const completed = planned.filter((node) => node.done);
   const planRows = (nodes) => nodes.map((node) => row(node, false)).join("");
+  const others = state.nodes.filter((node) => node.kind === "task" && !plannedIds.has(node.id) &&
+    !nodePath(node.id).some((entry) => entry.archived));
+  const overdue = others.filter((node) => node.booking?.date < today && !node.done);
+  const history = others.filter((node) => node.done);
+  document.querySelector("#plan-history").innerHTML = history.length ?
+    `<details class="tree-completed"><summary>其他已完成（${history.length}）</summary>${planRows(history)}</details>` : "";
   document.querySelector("#plan-list").innerHTML = row(getNode("task-temp"), false) +
     planRows(planned.filter((node) => !node.done)) +
     (completed.length ? `<details class="tree-completed"><summary>已完成（${completed.length}）</summary>${planRows(completed)}</details>` : "") +
-    (planned.length ? "" : '<p class="plan-hint">从左边拖入或点 → 加入今天要做的事</p>');
+    (overdue.length ? `<details open class="tree-completed"><summary>待确认日程（${overdue.length}）</summary>${planRows(overdue)}</details>` : "") +
+    (planned.length || overdue.length ? "" : '<p class="plan-hint">从左边拖入或点 → 加入今天要做的事</p>');
 }
 
 // 项目排列时：TODO 不多于该数量默认展开各项目，否则默认收起；手动展开/收起保持到下次切换排序。
@@ -1507,7 +1551,7 @@ function bindPlan(editTask, changeCompletion, saveNodes) {
     const row = event.target.closest(".plan-row");
     if (row && !event.target.closest("input, button")) editTask(getNode(row.dataset.node));
   });
-  target.addEventListener("change", changeCompletion);
+  view.addEventListener("change", changeCompletion);
   pool.addEventListener("toggle", (event) => {
     const key = event.target.dataset?.planGroup;
     if (key && event.target.isConnected) planGroupOpen.set(key, event.target.open);
@@ -1576,7 +1620,27 @@ function bindTree() {
   const customDate = taskForm.querySelector('[data-date="custom"]');
   let priority = "";
   let taskId;
-  let dragFromCheckbox;
+  let selectedType;
+  const cancelBooking = document.querySelector("#cancel-booking");
+  function selectType(type) {
+    selectedType = type;
+    for (const pill of taskForm.querySelectorAll("[data-type]")) {
+      pill.setAttribute("aria-pressed", String(pill.dataset.type === type));
+    }
+    priorityPills[0].parentElement.hidden = type !== "todo";
+    taskForm.querySelector(".task-deadline-row").hidden = type !== "todo";
+    const booking = document.querySelector("#booking-fields");
+    booking.hidden = booking.disabled = type !== "schedule";
+    const node = getNode(taskId);
+    cancelBooking.hidden = type !== "schedule" || !node?.booking || node.done || node.archived;
+  }
+  taskForm.querySelectorAll("[data-type]").forEach((button) => {
+    button.onclick = () => selectType(button.dataset.type);
+  });
+  document.querySelector("#timeline-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-booking]");
+    if (button) editTask(getNode(button.dataset.booking));
+  });
   let draggedId;
   let draft;
 
@@ -1585,6 +1649,7 @@ function bindTree() {
       kind, parentId, id: nextId(kind, state.nodes), createdAt: new Date().toISOString(),
       order: firstOrder(parentId),
     };
+    if (kind === "task") return editTask(draft);
     dialog.querySelector("h3").textContent = node ? "编辑描述" :
       { direction: "新建方向", project: "新建项目", task: "新建工作项" }[kind];
     form.elements.name.closest("label").hidden = Boolean(node);
@@ -1642,7 +1707,12 @@ function bindTree() {
   function editTask(node) {
     if (node.fixed || saving || loading) return;
     taskId = node.id;
-    fields.name.value = node.name;
+    taskDialog.querySelector("h3").textContent = node.name ? "工作项设置" : "新建工作项";
+    fields.name.value = node.name ?? "";
+    fields.day.value = node.booking?.date ?? todayString();
+    fields.start.value = node.booking?.start ?? "";
+    fields.end.value = node.booking?.end ?? "";
+    selectType(taskType(node));
     selectPriority(node.priority ?? "");
     const now = new Date();
     const tomorrow = new Date(now);
@@ -1659,36 +1729,73 @@ function bindTree() {
     taskDialog.showModal();
   }
 
-  function saveTask(node, changes) {
-    const updated = { ...node, ...changes };
-    for (const field of ["priority", "deadline", "done", "description"]) {
-      if (Object.hasOwn(changes, field) && !updated[field]) delete updated[field];
-    }
-    return saveNodes(state.nodes.map((entry) => entry === node ? updated : entry));
-  }
-
-  document.querySelector("#cancel-task-edit").addEventListener("click", () => taskDialog.close());
-  taskForm.addEventListener("submit", (event) => {
+  cancelBooking.onclick = async () => {
+    const node = getNode(taskId);
+    if (!node?.booking || !(await showMessage("取消预约并归档此日程？已有时间片将保留。", true))) return;
+    if (await saveNodes(state.nodes.map((item) => item === node ? { ...node, archived: true } : item))) taskDialog.close();
+  };
+  document.querySelector("#cancel-task-edit").onclick = () => taskDialog.close();
+  taskForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const name = fields.name.value.trim();
-    const node = getNode(taskId);
+    const existing = getNode(taskId);
+    const node = existing ?? (draft?.id === taskId ? draft : null);
     if (!name || saving || loading || !node || node.fixed) return;
-    taskDialog.close();
-    void saveTask(node, {
-      name, priority, deadline: fields.deadline.value, description: fields.description.value.trim(),
-    });
+    const booking = { date: fields.day.value, start: fields.start.value, end: fields.end.value };
+    if (selectedType === "schedule" && booking.start >= booking.end) return showMessage("结束时间需晚于开始时间。");
+    const updated = { ...node, name, taskType: selectedType, description: fields.description.value.trim() };
+    const converted = existing && taskType(node) !== selectedType;
+    if (converted) {
+      if (!(await showMessage("转换类型将清除不适用的属性和当前完成状态，保留历史时间片。继续吗？", true))) return;
+      delete updated.done;
+      delete updated.completedAt;
+    }
+    if (selectedType === "schedule") {
+      updated.booking = booking;
+      if (!node.booking) {
+        updated.originalBooking = booking;
+        updated.bookingId = crypto.randomUUID();
+      }
+    } else {
+      delete updated.booking;
+      delete updated.bookingId;
+    }
+    updated.priority = selectedType === "todo" && priority;
+    updated.deadline = selectedType === "todo" && fields.deadline.value;
+    for (const key of ["priority", "deadline", "description"]) if (!updated[key]) delete updated[key];
+    const nodes = existing ? state.nodes.map((item) => item === existing ? updated : item) : [...state.nodes, updated];
+    const today = todayString();
+    const planned = state.plans[today] ?? [];
+    const saved = converted && planned.includes(taskId)
+      ? await savePlan(today, planned.filter((id) => id !== taskId), { nodes })
+      : await saveNodes(nodes);
+    if (saved) taskDialog.close();
   });
 
   async function changeCompletion(event) {
     const checkbox = event.target;
     if (!checkbox.matches(".tree-complete")) return;
     const node = getNode(checkbox.closest(".tree-row").dataset.node);
-    const done = checkbox.checked;
-    if (saving || loading || !(await saveTask(node, { done }))) {
-      checkbox.checked = Boolean(node.done);
+    const updated = { ...node };
+    if (checkbox.checked) {
+      updated.done = true;
+      updated.completedAt = new Date().toISOString();
+    } else {
+      delete updated.done;
+      delete updated.completedAt;
     }
+    const changes = { nodes: state.nodes.map((item) => item === node ? updated : item) };
+    // 完成状态和实际时间片一次写入。重新打开不撤销已经发生的工作。
+    if (updated.done && node.booking && !state.records.some((record) =>
+      record.taskId === node.id && record.bookingId === node.bookingId)) {
+      changes.records = [...state.records, {
+        ...node.booking, id: nextId(node.booking.date.replaceAll("-", ""), state.records),
+        taskId: node.id, taskType: "schedule", bookingId: node.bookingId, content: node.name, note: node.description ?? "",
+      }];
+    }
+    if (await saveChanges(changes)) refreshUi();
+    else checkbox.checked = Boolean(node.done);
   }
-  map.addEventListener("change", changeCompletion);
   bindPlan(editTask, changeCompletion, saveNodes);
 
   form.addEventListener("submit", async (event) => {
@@ -1703,6 +1810,10 @@ function bindTree() {
   });
   document.querySelector("#cancel-tree-edit").addEventListener("click", () => dialog.close());
   document.querySelector("#add-direction").addEventListener("click", () => edit(null, "direction", null));
+  document.querySelector("#add-task").onclick = () => {
+    toggledNodes.delete(FLOATING);
+    edit(null, "task", null);
+  };
 
   map.addEventListener("toggle", (event) => {
     const { archive, completed } = event.target.dataset;
@@ -1878,12 +1989,9 @@ function bindTree() {
   function clearDrop() {
     map.querySelector(".tree-drop")?.classList.remove("tree-drop");
   }
-  map.addEventListener("pointerdown", (event) => {
-    dragFromCheckbox = event.target.matches(".tree-complete");
-  });
   map.addEventListener("dragstart", (event) => {
     const row = event.target.closest('[draggable="true"]');
-    if (!row || dragFromCheckbox || saving || loading) return event.preventDefault();
+    if (!row || saving || loading) return event.preventDefault();
     draggedId = row.dataset.node;
     event.dataTransfer.setData("text/plain", draggedId);
     event.dataTransfer.effectAllowed = "move";
@@ -2188,6 +2296,14 @@ function init() {
     bindEvents();
     resetEntryForm();
     window.lucide?.createIcons();
+    let planDay = today;
+    function refreshDay() {
+      if (loading || saving || planDay === todayString()) return;
+      planDay = todayString();
+      refreshUi();
+    }
+    window.addEventListener("focus", refreshDay);
+    setInterval(refreshDay, 30000);
   }
   let refresh = refreshFromStorage();
   document.querySelector("#retry-load").addEventListener("click", () => {

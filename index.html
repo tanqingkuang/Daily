@@ -83,12 +83,14 @@
                 <input name="name" aria-label="新建并加入今日规划" placeholder="+ 新建并加入今日规划" required />
               </form>
               <div id="plan-list"></div>
+              <div id="plan-history"></div>
             </section>
           </div>
         </section>
 
         <section class="view" id="work-items-view" aria-label="工作树">
           <div class="stat-panel">
+            <button class="primary-button" type="button" id="add-task"><i data-lucide="plus"></i>新建工作项</button>
             <button class="secondary-button" type="button" id="add-direction">新建方向</button>
             <div id="work-map"></div>
             <div id="tree-menu" role="group" aria-label="工作树操作" hidden></div>
@@ -104,15 +106,30 @@
               </div>
             </form>
           </dialog>
+        </section>
+
           <dialog id="task-dialog" aria-labelledby="task-dialog-title">
             <form method="dialog">
               <h3 id="task-dialog-title">工作项设置</h3>
+              <div class="task-pills task-types" role="group" aria-label="工作项类型">
+                <button type="button" data-type="todo" aria-describedby="todo-tip">待办项</button>
+                <span role="tooltip" id="todo-tip">需要做完的事，先放入待办池，自己安排时间。</span>
+                <button type="button" data-type="schedule" aria-describedby="schedule-tip">日程项</button>
+                <span role="tooltip" id="schedule-tip">已约好时间的事，如会议，自动加入当天规划。</span>
+                <button type="button" data-type="standing" aria-describedby="standing-tip">常驻项</button>
+                <span role="tooltip" id="standing-tip">随时可能发生的事，如答疑，可反复记时，无需勾选完成。</span>
+              </div>
+              <fieldset id="booking-fields" hidden disabled>
+                <label class="field"><span>预约日期</span><input type="date" name="day" required /></label>
+                <label class="field"><span>开始时间</span><input type="time" name="start" required /></label>
+                <label class="field"><span>结束时间</span><input type="time" name="end" required /></label>
+              </fieldset>
               <div class="task-pills" role="group" aria-label="优先级">
                 <button type="button" data-priority="high" aria-pressed="false">高</button>
                 <button type="button" data-priority="medium" aria-pressed="false">中</button>
                 <button type="button" data-priority="low" aria-pressed="false">低</button>
               </div>
-              <input name="name" aria-label="名称" required pattern=".*\S.*" autofocus />
+              <input placeholder="工作项名称" name="name" aria-label="名称" required pattern=".*\S.*" autofocus />
               <textarea name="description" aria-label="描述" placeholder="添加描述" rows="2"></textarea>
               <div class="task-deadline-row">
                 <span id="task-deadline-label"><span aria-hidden="true">◷</span> 截止日期</span>
@@ -127,12 +144,12 @@
                 </div>
               </div>
               <div class="item-actions">
+                <button class="text-button danger" type="button" id="cancel-booking" hidden>取消预约</button>
                 <button class="secondary-button" type="button" id="cancel-task-edit">取消</button>
-                <button class="primary-button" value="save">保存</button>
+                <button class="primary-button" type="submit" value="save">保存</button>
               </div>
             </form>
           </dialog>
-        </section>
 
         <section class="view active" id="timeline-view" aria-label="时间管理">
           <div id="timeline-layout">

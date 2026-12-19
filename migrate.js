@@ -27,6 +27,12 @@ function validateV2(value) {
       temp.parentId !== null || temp.done || temp.archived) fail();
   for (const node of value.nodes) {
     const parent = byId.get(node.parentId);
+    if (node.taskType !== undefined && !["todo", "standing", "schedule"].includes(node.taskType)) fail();
+    if (node.taskType === "schedule") {
+      const { date, start, end } = node.booking ?? {};
+      const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+      if (!validDate(date) || !time.test(start) || !time.test(end) || start >= end) fail();
+    }
     if ((node.fixed && node !== temp) || !(
       (node.kind === "direction" && node.parentId === null) ||
       (node.kind === "project" && parent?.kind === "direction") ||
@@ -52,7 +58,7 @@ function normalizeV2(value) {
     .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
   return { schemaVersion: 2, nodes: nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
-    if (node.kind === "task" && !node.fixed) {
+    if (node.kind === "task" && !node.fixed && (!node.taskType || node.taskType === "todo")) {
       if (["high", "medium", "low"].includes(priority)) normalized.priority = priority;
       if (validDate(deadline)) normalized.deadline = deadline;
     }
