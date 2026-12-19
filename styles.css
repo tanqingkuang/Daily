@@ -1710,3 +1710,7 @@ button.timeline-tree-row[aria-pressed="true"] {
 .calendar-gap { min-height: 0; overflow: hidden; }
 #entry-next-day { flex: none; white-space: nowrap; }
 #entry-next-day[aria-pressed="true"] { background: #dbeafe; color: #1e40af; }
+
+.timeline-tree-row[data-project-id][aria-current="true"] {
+  background: #dbeafe;
+}

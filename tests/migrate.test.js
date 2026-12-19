@@ -27,17 +27,26 @@ assert.equal(projects[0].description, "描述");
 assert.equal(projects[0].archived, true);
 for (const project of projects) {
   const children = result.nodes.filter((node) => node.parentId === project.id);
-  assert.deepEqual(children.map((node) => [node.kind, node.name]), [["task", "未分类"]]);
+  assert.deepEqual(children.map((node) => [node.kind, node.name]), [["task", "零碎工作"]]);
 }
-const assigned = result.nodes.find((node) => node.parentId === projects[0].id);
+const misc = result.nodes.find((node) => node.parentId === projects[0].id);
+assert.equal(misc.taskType, "standing");
+const { taskType: _miscType, ...assigned } = { ...misc, name: "普通任务" };
 const attributes = { priority: "high", deadline: "2026-12-20" };
 function normalizeTask(id, fields) {
   return normalizeV2({ ...result, nodes: result.nodes.map((node) =>
-    node.id === id ? { ...node, ...fields } : node) }).nodes.find((node) => node.id === id);
+    node.id === id ? { ...(id === assigned.id ? assigned : node), ...fields } : node) }).nodes.find((node) => node.id === id);
 }
 assert.deepEqual(normalizeTask(assigned.id, attributes), { ...assigned, ...attributes });
 assert.deepEqual(normalizeTask(assigned.id, { priority: "urgent", deadline: "2026-2-20" }), assigned);
 assert.deepEqual(normalizeTask(assigned.id, { deadline: "2026-02-30" }), assigned);
+assert.deepEqual(normalizeTask(assigned.id, { name: "未分类", ...attributes, done: true }),
+  { ...assigned, name: "零碎工作", taskType: "standing" });
+for (const node of [directions[0], projects[0]]) {
+  assert.deepEqual(normalizeTask(node.id, { name: "未分类" }), { ...node, name: "未分类" });
+}
+const floating = { ...assigned, id: "floating", parentId: null, name: "未分类" };
+assert.deepEqual(normalizeV2({ ...result, nodes: [...result.nodes, floating] }).nodes.at(-1), floating);
 const fixed = result.nodes.find((node) => node.fixed);
 assert.deepEqual(normalizeTask(fixed.id, attributes), fixed);
 assert.equal(result.records.length, legacy.records.length);

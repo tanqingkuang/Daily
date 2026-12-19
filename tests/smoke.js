@@ -169,14 +169,14 @@ async function main() {
     assert((await page.locator("#timeline-list").textContent()).includes("Playwright 自验证流程开发。"));
     assert((await page.locator("#timeline-list").textContent()).includes("<b>Playwright 自验证流程开发。</b>"));
     const initialRecord = page.locator('[data-record-id="record-smoke-001"] [data-action="edit-record"]');
-    assert((await initialRecord.getAttribute("title")).includes("开发实现 / 每日工作记录工具 <script>bad()</script> / 未分类"));
+    assert((await initialRecord.getAttribute("title")).includes("开发实现 / 每日工作记录工具 <script>bad()</script> / 零碎工作"));
     assert.strictEqual(await page.locator("#timeline-list img").count(), 0);
     assert.strictEqual(await page.locator("#timeline-list script").count(), 0);
     await page.locator('[data-action="edit-record"][data-id="record-smoke-001"]').click();
     assert.strictEqual(await page.textContent("#entry-title"), "编辑时间片");
     assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "work-smoke-001");
     assert.strictEqual(await page.textContent("#entry-task-path"),
-      "开发实现/每日工作记录工具 <script>bad()</script>/未分类（已归档）");
+      "开发实现/每日工作记录工具 <script>bad()</script>/零碎工作（已归档）");
     assert.strictEqual(await page.locator("#timeline-list .calendar-editing").getAttribute("data-record-id"), "record-smoke-001");
     assert(await page.locator("#entry-delete").isEnabled());
     const originalContent = await entry(page, "content").inputValue();
@@ -203,7 +203,7 @@ async function main() {
     await initialRecord.waitFor();
 
     await switchView(page, "stats");
-    assert.deepStrictEqual(await page.locator("#stats-work-table tr td:first-child").allTextContents(), ["开发实现", "每日工作记录工具 <script>bad()</script>", "未分类"]);
+    assert.deepStrictEqual(await page.locator("#stats-work-table tr td:first-child").allTextContents(), ["开发实现", "每日工作记录工具 <script>bad()</script>", "零碎工作"]);
     assert((await page.locator("#stats-work-table").textContent()).includes("Playwright 自验证流程开发。"));
     assert((await page.locator("#stats-work-table").textContent()).includes("<b>Playwright 自验证流程开发。</b>"));
     assert.strictEqual(await page.locator("#stats-work-table b").count(), 0);
@@ -215,7 +215,7 @@ async function main() {
     assert(markdown.includes("# 工作统计汇报"));
     assert(markdown.includes("## 开发实现"));
     assert(markdown.includes("### 每日工作记录工具"));
-    assert(markdown.includes("#### 未分类"));
+    assert(markdown.includes("#### 零碎工作"));
     assert(markdown.includes("Playwright 自验证流程开发。"));
 
     // 新增记录端到端：宽松时间写法应被归一化，结束时间应同步到下次开始时间
@@ -888,7 +888,7 @@ async function main() {
     const secondDrag = page.locator('[data-record-id="drag-2"] [data-action="edit-record"]');
     const readDragRecords = () => JSON.parse(fs.readFileSync(testDataFile, "utf8")).records;
     const beforeDrag = readDragRecords();
-    await firstDrag.dragTo(project);
+    await firstDrag.dragTo(side.locator('[data-tree-kind="direction"][data-tree-id="review"] > summary'));
     assert.deepStrictEqual(readDragRecords(), beforeDrag);
     await page.locator("#timeline-tree-search").fill("需求评审");
     assert.deepStrictEqual(await side.locator("[data-task-id]").evaluateAll((rows) => rows.map((row) => row.dataset.taskId)), ["work-smoke-002"]);
@@ -921,6 +921,33 @@ async function main() {
     const crossDate = readDragRecords().find((record) => record.content === "跨日期录入");
     assert.strictEqual(crossDate.date, "2020-01-02");
     assert.strictEqual(crossDate.taskId, "work-smoke-002");
+
+    const readTimelineData = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));
+    const miscTasks = () => readTimelineData().nodes.filter((node) =>
+      node.kind === "task" && node.parentId === "meeting" && node.name === "零碎工作");
+    assert.strictEqual(miscTasks().length, 0);
+    for (const [content, start, end] of [["零碎记录一", "11:00", "11:15"], ["零碎记录二", "11:15", "11:30"]]) {
+      await project.click();
+      assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通/产品/零碎工作");
+      await entry(page, "start").fill(start);
+      await entry(page, "end").fill(end);
+      await entry(page, "content").fill(content);
+      assert.strictEqual(miscTasks().length, content === "零碎记录一" ? 0 : 1);
+      await page.locator('#entry-form button[type="submit"]').click();
+      await page.waitForFunction((name) => state.records.some((record) => record.content === name), content);
+      const tasks = miscTasks();
+      assert.strictEqual(tasks.length, 1);
+      assert.strictEqual(tasks[0].taskType, "standing");
+      assert.strictEqual(readDragRecords().find((record) => record.content === content).taskId, tasks[0].id);
+    }
+    const miscId = miscTasks()[0].id;
+    await page.locator(`[data-record-id="${crossDate.id}"] [data-action="edit-record"]`).dragTo(project);
+    await page.waitForFunction(({ id, miscId }) => state.records.find((record) => record.id === id)?.taskId === miscId,
+      { id: crossDate.id, miscId });
+    assert.strictEqual(readDragRecords().find((record) => record.id === crossDate.id).taskId, miscId);
+    await switchView(page, "plan");
+    assert.strictEqual(await page.locator("#plan-pool").getByText("零碎工作", { exact: true }).count(), 0);
+    assert.strictEqual(await page.locator("#plan-list").getByText("零碎工作", { exact: true }).count(), 0);
 
     await switchView(page, "work-items");
     await treeAction(page.locator("[data-floating]"), "新建浮动工作项");

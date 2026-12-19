@@ -378,6 +378,19 @@ function pathLabel(taskId) {
   return [...(path.length === 1 ? ["未整理"] : []), ...path.map((node) => node.name)].join(" / ");
 }
 
+const MISC_TASK_NAME = "零碎工作";
+
+function isMiscTask(node) {
+  return node?.kind === "task" && node.name === MISC_TASK_NAME && getNode(node.parentId)?.kind === "project";
+}
+
+function projectMiscTask(projectId) {
+  return state.nodes.find((node) => node.parentId === projectId && isMiscTask(node)) ?? {
+    id: nextId("task", state.nodes), kind: "task", parentId: projectId, name: MISC_TASK_NAME, taskType: "standing",
+    order: firstOrder(projectId), createdAt: new Date().toISOString(),
+  };
+}
+
 function taskType(node) {
   return node.fixed ? "standing" : node.taskType ?? "todo";
 }
@@ -397,7 +410,7 @@ function plannedTasks(date) {
 }
 
 function taskStatus(task) {
-  if (nodePath(task.id).some((node) => node.archived)) return "（已归档）";
+  if (nodePath(task.id).some((node) => node?.archived)) return "（已归档）";
   return task.done ? "（已完成）" : "";
 }
 
@@ -617,9 +630,14 @@ function selectEntryTask(id) {
   const form = document.querySelector("#entry-form");
   form.elements.taskId.value = id;
   const task = getNode(id);
-  const status = taskStatus(task);
-  document.querySelector("#entry-task-path").textContent =
-    nodePath(id).map((node) => node.name).join("/") + status;
+  const project = task.kind === "project" ? task : getNode(task.parentId);
+  const selectingProject = task.kind === "project";
+  document.querySelector("#entry-task-path").textContent = selectingProject
+    ? [getNode(project.parentId).name, project.name, MISC_TASK_NAME].join("/")
+    : nodePath(id).map((node) => node.name).join("/") + taskStatus(task);
+  document.querySelectorAll("#timeline-tree-rows [data-project-id]").forEach((row) => {
+    row.setAttribute("aria-current", String(row.dataset.projectId === project?.id && (selectingProject || isMiscTask(task))));
+  });
   document.querySelectorAll("#timeline-tree-rows [data-task-id]").forEach((row) => {
     row.setAttribute("aria-pressed", String(row.dataset.taskId === id));
   });
@@ -629,8 +647,8 @@ function renderEntryTasks(preferredId) {
   const { taskId, recordId } = document.querySelector("#entry-form").elements;
   const task = getNode(preferredId ?? taskId.value);
   const original = state.records.find((record) => record.id === recordId.value);
-  selectEntryTask(task?.kind === "task" && (!taskStatus(task) || original?.taskId === task.id)
-    ? task.id : "task-temp");
+  selectEntryTask((task?.kind === "project" && !taskStatus(task)) ||
+    (task?.kind === "task" && (!taskStatus(task) || original?.taskId === task.id)) ? task.id : "task-temp");
   renderPlanChips(document.querySelector("#entry-plan-chips"), selectEntryTask);
 }
 
@@ -742,8 +760,9 @@ function renderTimelineTree() {
     </button>`;
   const branch = (id, kind, name, minutes, children) => {
     const open = Boolean(search) || (timelineBranches.get(id) ?? (kind !== "project" || minutes > 0));
+    const selected = id === selectedTask || (isMiscTask(getNode(selectedTask)) && getNode(selectedTask).parentId === id);
     return `<details data-tree-kind="${kind}" data-tree-id="${escapeHtml(id)}"${open ? " open" : ""}>
-      <summary class="timeline-tree-row"><span>${escapeHtml(name)}</span><span data-duration>${duration(minutes)}</span></summary>
+      <summary class="timeline-tree-row"${kind === "project" ? ` data-project-id="${escapeHtml(id)}" aria-current="${selected}"` : ""}><span>${escapeHtml(name)}</span><span data-duration>${duration(minutes)}</span></summary>
       <div class="timeline-tree-children">${children}</div>
     </details>`;
   };
@@ -825,6 +844,7 @@ function bindTimelineTree() {
     if (task && !saving && !loading) selectEntryTask(task.dataset.taskId);
     const summary = event.target.closest("summary");
     if (!summary) return;
+    if (summary.dataset.projectId && !saving && !loading) selectEntryTask(summary.dataset.projectId);
     if (search.value.trim()) { event.preventDefault(); return; }
     const branch = summary.parentElement;
     timelineBranches.set(branch.dataset.treeId, !branch.open);
@@ -854,11 +874,12 @@ function bindTimelineTree() {
     event.dataTransfer.setData(timelineDragType, JSON.stringify(timelineDragged.map((record) => record.id)));
     event.dataTransfer.effectAllowed = "move";
   };
+  const dropSelector = "[data-task-id], [data-project-id]";
   let hovered;
   let originalDuration;
   function clearHover() {
     clearTimeout(timelineHoverTimer);
-    if (hovered?.matches("[data-task-id]")) {
+    if (hovered?.matches(dropSelector)) {
       hovered.classList.remove("timeline-drop-target");
       hovered.querySelector("[data-duration]").textContent = originalDuration;
     }
@@ -868,19 +889,20 @@ function bindTimelineTree() {
   rows.ondragover = (event) => {
     if (saving || loading || !timelineDragged.length || !event.dataTransfer.types.includes(timelineDragType)) return;
     const row = event.target.closest(".timeline-tree-row");
-    if (row?.matches("[data-task-id]")) {
+    if (row?.matches(dropSelector)) {
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
     }
     if (row === hovered) return;
     clearHover();
     hovered = row;
-    if (row?.matches("[data-task-id]")) {
+    if (row?.matches(dropSelector)) {
       const duration = row.querySelector("[data-duration]");
       originalDuration = duration.textContent;
       duration.textContent = "+" + formatDetailedDuration(timelineDragged.reduce((sum, record) => sum + recordMinutes(record), 0));
       row.classList.add("timeline-drop-target");
-    } else if (row?.parentElement.matches('details[data-tree-kind="project"]:not([open])')) {
+    }
+    if (row?.parentElement.matches('details[data-tree-kind="project"]:not([open])')) {
       const branch = row.parentElement;
       timelineHoverTimer = setTimeout(() => {
         branch.open = true;
@@ -892,18 +914,21 @@ function bindTimelineTree() {
     if (hovered?.contains(event.target) && !hovered.contains(event.relatedTarget)) clearHover();
   };
   rows.ondrop = async (event) => {
-    const taskId = event.target.closest("[data-task-id]")?.dataset.taskId;
+    const target = event.target.closest(dropSelector);
     clearHover();
-    if (!taskId || saving || loading || !timelineDragged.length ||
+    if (!target || saving || loading || !timelineDragged.length ||
         !event.dataTransfer.types.includes(timelineDragType)) return;
     event.preventDefault();
     const ids = timelineDragged.map((record) => record.id);
     if (event.dataTransfer.getData(timelineDragType) !== JSON.stringify(ids)) return;
+    const task = target.dataset.projectId ? projectMiscTask(target.dataset.projectId) : getNode(target.dataset.taskId);
+    const taskId = task.id;
     const changed = new Set(timelineDragged.filter((record) => record.taskId !== taskId));
     timelineDragged = [];
     if (changed.size && await saveChanges({
+      ...(!getNode(taskId) && { nodes: [...state.nodes, task] }),
       records: state.records.map((record) => changed.has(record)
-        ? { ...record, taskId, taskType: taskType(getNode(taskId)), bookingId: getNode(taskId).bookingId } : record),
+        ? { ...record, taskId, taskType: taskType(task), bookingId: task.bookingId } : record),
     })) {
       const form = document.querySelector("#entry-form");
       const previous = [...changed].find((record) => record.id === form.elements.recordId.value);
@@ -1298,13 +1323,15 @@ async function copyText(text, statusElement) {
 }
 
 async function saveRecord({ recordId: id, date, taskId, content, note, start, end, endNextDay }, quick = false) {
-  const task = getNode(taskId);
+  const selected = getNode(taskId);
+  const project = !quick && selected?.kind === "project" ? selected : null;
+  const task = project ? projectMiscTask(project.id) : selected;
   const original = state.records.find((record) => record.id === id);
   start = normalizeTime(start);
   end = normalizeTime(end);
   const minutes = recordEndMinute({ end, endNextDay }) - timeMinute(start);
   const error = !date ? "请选择记录日期。"
-    : task?.kind !== "task" || (taskStatus(task) && task.id !== original?.taskId) ? "请选择可用的工作项。"
+    : task?.kind !== "task" || (project ? taskStatus(project) : taskStatus(task) && task.id !== original?.taskId) ? "请选择可用的工作项。"
     : !quick && !content.trim() ? "请填写工作内容。"
     : quick && !start ? "今天还没有记录，没有可接续的时间，请先填写开始时间。"
     : !start || !end ? "请填写有效的时间，例如 9:00、09:00 或 9:5。"
@@ -1316,6 +1343,7 @@ async function saveRecord({ recordId: id, date, taskId, content, note, start, en
     return null;
   }
 
+  taskId = task.id;
   const record = {
     ...original,
     taskType: original?.taskId === taskId ? original.taskType : taskType(task),
@@ -1328,7 +1356,7 @@ async function saveRecord({ recordId: id, date, taskId, content, note, start, en
   const records = id
     ? state.records.map((entry) => entry.id === id ? record : entry)
     : [...state.records, record];
-  return await saveChanges({ records }) ? record : null;
+  return await saveChanges({ records, ...(!getNode(taskId) && { nodes: [...state.nodes, task] }) }) ? record : null;
 }
 
 let quickRecord;
@@ -1539,8 +1567,7 @@ function renderPlan() {
   const today = todayString();
   const planned = plannedTasks(today);
   const plannedIds = new Set(planned.map((node) => node.id));
-  // 迁移生成的「未分类」只用于承接旧时间片，不作为 TODO 出现在池中。
-  const pool = state.nodes.filter((node) => availableTodo(node) && !plannedIds.has(node.id) && node.name !== "未分类");
+  const pool = state.nodes.filter((node) => availableTodo(node) && !plannedIds.has(node.id));
   const byDeadline = (a, b) => (a.deadline || "9999-12-31").localeCompare(b.deadline || "9999-12-31");
   const rank = { high: 0, medium: 1, low: 2 };
   // 未设优先级按低优先级处理。
@@ -1893,6 +1920,7 @@ function bindTree() {
   }
 
   async function setCompletion(node, done, addToToday = false) {
+    if (taskType(node) === "standing") return false;
     const updated = { ...node };
     if (done) {
       updated.done = true;

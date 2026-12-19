@@ -1,3 +1,5 @@
+const MISC_TASK_NAME = "零碎工作";
+
 const TEMP_TASK = {
   id: "task-temp", kind: "task", parentId: null, name: "临时工作",
   fixed: true, order: 0, createdAt: "1970-01-01T00:00:00.000Z",
@@ -47,6 +49,7 @@ function validateV2(value) {
 
 function normalizeV2(value, invalidBookings = []) {
   const { nodes, records, plans } = validateV2(value);
+  const projectIds = new Set(nodes.filter((node) => node.kind === "project").map((node) => node.id));
   const taskIds = new Set(nodes.filter((node) => node.kind === "task" && node.id !== TEMP_TASK.id)
     .map((node) => node.id));
   const normalizedPlans = Object.fromEntries(Object.entries(plans)
@@ -54,6 +57,11 @@ function normalizeV2(value, invalidBookings = []) {
     .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
   return { schemaVersion: 2, nodes: nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
+    if (node.kind === "task" && projectIds.has(node.parentId) && [MISC_TASK_NAME, "未分类"].includes(node.name)) {
+      normalized.name = MISC_TASK_NAME;
+      normalized.taskType = "standing";
+      for (const key of ["booking", "originalBooking", "bookingId", "done", "completedAt"]) delete normalized[key];
+    }
     if (node.taskType === "schedule") {
       const { date, start, end } = node.booking ?? {};
       const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -93,7 +101,7 @@ function migrateV1ToV2(v1) {
     const projectId = add("project", parentId, item.name, {
       description: item.description, archived: item.archived,
     });
-    tasks.set(item.id, add("task", projectId, "未分类"));
+    tasks.set(item.id, add("task", projectId, MISC_TASK_NAME, { taskType: "standing" }));
   }
   const records = v1.records.map(({ id, date, start, end, workItemId, content, note = "" }) =>
     ({ id, date, start, end, taskId: (workItemId ? tasks.get(workItemId) : undefined) ?? TEMP_TASK.id, content, note }));
