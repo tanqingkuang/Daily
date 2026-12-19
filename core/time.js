@@ -188,9 +188,14 @@ const DailyTime = (() => {
         total += minutes;
       }
     }
-    return { total, byRecord };
+    return { total: stableMinutes(total), byRecord };
   }
 
+  // 分摊保留小数，只消除求和在半分钟舍入边界附近产生的浮点尾差。
+  function stableMinutes(minutes) {
+    const boundary = Math.round(minutes * 2) / 2;
+    return Math.abs(minutes - boundary) < 1e-9 ? boundary : minutes;
+  }
 
   function allocateRange(records, range, include) {
     const previous = shiftDate(range.start, -1);
@@ -201,6 +206,7 @@ const DailyTime = (() => {
   }
 
   function formatReportDuration(minutes) {
+    minutes = stableMinutes(minutes);
     // 统一格式：不满 1 小时写「45m」，否则保留一位小数，如「4.0h」。
     if (minutes < 60) return `${Math.round(minutes)}m`;
     return `${(minutes / 60).toFixed(1)}h`;

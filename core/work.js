@@ -91,10 +91,12 @@ const DailyWork = (() => {
 
   function createPlanner(state, { getNode, nodePath, taskStatus }) {
     function plannedTasks(date) {
-      const todos = (state.plans[date] ?? []).map(getNode).filter((node) => node && taskType(node) === "todo");
+      // 恢复的异日日程也进入当天计划，原预约仍只在预约日自动列出。
+      const manual = (state.plans[date] ?? []).map(getNode).filter(node =>
+        node && (taskType(node) === "todo" || (taskType(node) === "schedule" && node.booking.date !== date)));
       const bookings = state.nodes.filter((node) => node.booking?.date === date && taskType(node) === "schedule")
         .sort((a, b) => a.booking.start.localeCompare(b.booking.start));
-      return [...bookings, ...todos].filter((node) => !nodePath(node.id).some((entry) => entry.archived));
+      return [...bookings, ...manual].filter((node) => !nodePath(node.id).some((entry) => entry.archived));
     }
 
     function availableTodo(node) {
@@ -122,7 +124,7 @@ const DailyWork = (() => {
         ? (a, b) => byDeadline(a, b) || byPriority(a, b) || a.order - b.order : priorityOrder);
       const tasks = state.nodes.filter((node) => node.kind === "task" &&
         !nodePath(node.id).some((entry) => entry.archived));
-      const overdue = tasks.filter((node) => node.booking?.date < today && !node.done);
+      const overdue = tasks.filter((node) => node.booking?.date < today && !node.done && !plannedIds.has(node.id));
       const finished = tasks.filter((node) => node.done && Number.isFinite(Date.parse(node.completedAt)))
         .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt));
       const completionDay = (node) => formatDate(new Date(node.completedAt));
@@ -159,13 +161,14 @@ const DailyWork = (() => {
     for (const key of ["priority", "deadline", "description"]) if (!updated[key]) delete updated[key];
     const changes = { nodes: existing ? state.nodes.map(item => item === existing ? updated : item) : [...state.nodes, updated] };
     const planned = state.plans[today] ?? [];
-    if (converted && planned.includes(node.id)) {
+    const rescheduled = type === "schedule" && existing?.booking?.date !== booking.date;
+    if ((converted || rescheduled) && planned.includes(node.id)) {
       changes.plans = { ...state.plans, [today]: planned.filter(id => id !== node.id) };
     }
     return { changes, converted };
   }
 
-  function completion(state, node, done, addToToday, now = new Date()) {
+  function completion(state, node, done, now = new Date()) {
     if (taskType(node) === "standing") return null;
     const updated = { ...node };
     if (done) {
@@ -184,10 +187,10 @@ const DailyWork = (() => {
         taskId: node.id, taskType: "schedule", bookingId: node.bookingId, content: node.name, note: node.description ?? "",
       }];
     }
-    if (!done && addToToday && taskType(node) === "todo") {
-      const today = formatDate(now);
+    const today = formatDate(now);
+    if (!done && node.booking?.date !== today) {
       const ids = state.plans[today] ?? [];
-      changes.plans = { ...state.plans, [today]: [...new Set([...ids, node.id])] };
+      if (!ids.includes(node.id)) changes.plans = { ...state.plans, [today]: [...ids, node.id] };
     }
     return changes;
   }
@@ -248,7 +251,7 @@ const DailyWork = (() => {
       ...tree, ...createPlanner(state, tree), saveRecord,
       taskPickerGroups: id => taskPickerGroups(state, tree, id),
       editTask: (node, fields, today) => editTask(state, tree.getNode, node, fields, today),
-      completion: (node, done, addToToday, now) => completion(state, node, done, addToToday, now),
+      completion: (node, done, now) => completion(state, node, done, now),
     };
   }
 

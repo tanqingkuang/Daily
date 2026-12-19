@@ -1115,7 +1115,7 @@ async function main() {
       const old = state.nodes.find(n => n.id === "old");
       return !old.done && !old.completedAt;
     });
-    assert(!readPlanData().plans[today].includes("old"));
+    assert(readPlanData().plans[today].includes("old"));
 
     await switchView(page, "timeline");
     const short = page.locator('[data-record-id="short"]');

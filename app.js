@@ -649,12 +649,16 @@ async function dropTimelineRecords(event, dropSelector, clearHover) {
   })) {
     const form = document.querySelector("#entry-form");
     const previous = [...changed].find((record) => record.id === form.elements.recordId.value);
-    if (previous?.taskId === form.elements.taskId.value) selectEntryTask(taskId);
+    if (previous) {
+      // 拖放只保存归属，保留其他字段及尚未提交的手动选择。
+      entryBaseline.taskId = taskId;
+      if (previous.taskId === form.elements.taskId.value) selectEntryTask(taskId);
+    }
     refreshUi({ recordsOnly: true });
   }
 }
 
-function bindTimelineDrop(list, rows) {
+function bindTimelineDrop(list, rows, search) {
   const dropSelector = "[data-task-id], [data-project-id]";
   let hovered;
   let originalDuration;
@@ -687,7 +691,7 @@ function bindTimelineDrop(list, rows) {
       const branch = row.parentElement;
       timelineHoverTimer = setTimeout(() => {
         branch.open = true;
-        timelineBranches.set(branch.dataset.treeId, true);
+        if (!search.value.trim()) timelineBranches.set(branch.dataset.treeId, true);
       }, 600);
     }
   };
@@ -705,7 +709,7 @@ function bindTimelineTree() {
   bindTimelineSplitter();
   bindTimelineBranches(rows, search);
   bindRecordSelection(list);
-  const clearHover = bindTimelineDrop(list, rows);
+  const clearHover = bindTimelineDrop(list, rows, search);
   search.oninput = () => { clearHover(); renderTimelineTree(); };
 }
 
@@ -725,7 +729,7 @@ new ResizeObserver(() => {
 
 function timelineBlocks(records, date) {
   // 预约只参与排版，不进入实际工时、统计或导出。
-  const reservations = work.plannedTasks(date).filter((task) => task.booking && !task.done)
+  const reservations = work.plannedTasks(date).filter((task) => task.booking?.date === date && !task.done)
     .map((task) => ({ ...task.booking, taskId: task.id, reservation: true }));
   return [...records, ...reservations].map((record) => {
     const start = timeMinute(record.start);
@@ -992,8 +996,11 @@ const VIEW_MOTTOS = {
 let entryBaseline;
 function entrySnapshot() {
   const fields = document.querySelector("#entry-form").elements;
-  return JSON.stringify([fields.taskId.value, fields.content.value, fields.note.value,
-    fields.start.value, fields.end.value, document.querySelector("#entry-next-day").getAttribute("aria-pressed")]);
+  return {
+    taskId: fields.taskId.value, content: fields.content.value, note: fields.note.value,
+    start: fields.start.value, end: fields.end.value,
+    nextDay: document.querySelector("#entry-next-day").getAttribute("aria-pressed"),
+  };
 }
 
 function resetEntryForm(defaultStart) {
@@ -1224,7 +1231,8 @@ function bindDateNavigation(form, date) {
   async function navigateTo(day) {
     if (!day || day === date.value || saving || loading) return;
     const editingNewDate = form.elements.recordId.value && form.elements.date.value !== date.value;
-    if ((editingNewDate || entrySnapshot() !== entryBaseline) &&
+    const modified = Object.entries(entrySnapshot()).some(([key, value]) => value !== entryBaseline[key]);
+    if ((editingNewDate || modified) &&
         !(await showMessage("切换日期会放弃尚未保存的修改，继续吗？", true))) return;
     date.value = day;
     resetEntryForm();
@@ -1529,13 +1537,13 @@ async function changeCompletion(event) {
   const checkbox = event.target;
   if (!checkbox.matches(".tree-complete")) return;
   const node = work.getNode(checkbox.closest(".tree-row").dataset.node);
-  if (!await setCompletion(node, checkbox.checked, Boolean(checkbox.closest("#plan-history")))) {
+  if (!await setCompletion(node, checkbox.checked)) {
     checkbox.checked = Boolean(node.done);
   }
 }
 
-async function setCompletion(node, done, addToToday = false) {
-  const changes = work.completion(node, done, addToToday);
+async function setCompletion(node, done) {
+  const changes = work.completion(node, done);
   if (!changes) return false;
   if (!await saveChanges(changes)) return false;
   refreshUi();

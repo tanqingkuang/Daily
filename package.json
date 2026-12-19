@@ -10,7 +10,7 @@
     "desktop": "electron .",
     "test:llt": "node --test tests/migrate.test.js tests/features.test.js tests/storage.test.js",
     "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"core/*.js\" --test-coverage-include=migrate.js tests/migrate.test.js tests/features.test.js tests/storage.test.js",
-    "test": "npm run test:llt && node tests/smoke.js"
+    "test": "npm run test:llt && node --test tests/interactions.test.js && node tests/smoke.js"
   },
   "keywords": [],
   "author": "zhangmeng",

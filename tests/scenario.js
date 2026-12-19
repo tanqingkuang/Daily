@@ -39,8 +39,8 @@ function scenario({ records = [], nodes = [], plans = {}, date = "2024-12-31", r
       const groups = tasks.dailyPlan(day, sort, days);
       return Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.map(n => n.name)]));
     },
-    complete(id, done, now, addToday = false) {
-      const patch = tasks.completion(tasks.getNode(id), done, addToday, now);
+    complete(id, done, now) {
+      const patch = tasks.completion(tasks.getNode(id), done, now);
       return { ...state, ...patch };
     },
     report() {

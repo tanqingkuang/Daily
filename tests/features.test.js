@@ -277,6 +277,54 @@ test("切换排序只改变待办顺序，已规划项不回池，过期会议�
 const meeting = { kind: "task", id: "m", name: "评审", taskType: "schedule", bookingId: "b",
   booking: { date: day, start: "10:00", end: "11:00" } };
 const noon = new Date(2024, 11, 31, 12);
+test("直接完成后重新打开自动加入今日待办，反复操作不重复", () => {
+  const done = scenario({ nodes: nodes.filter(n => n.id === "draft") }).complete("draft", true, noon);
+  assert.deepEqual(scenario(done).agenda(day).completed, ["写方案"]);
+  const reopened = scenario(done).complete("draft", false, noon);
+  assert.deepEqual(scenario(reopened).plan(day), ["写方案"]);
+  assert.deepEqual(scenario(reopened).agenda(day).pool, []);
+  const again = scenario(reopened).complete("draft", true, noon);
+  assert.deepEqual(scenario(scenario(again).complete("draft", false, noon)).plan(day), ["写方案"]);
+});
+
+test("跨日恢复日程进入今天，不重复待确认，不改原预约与实际工时", () => {
+  const done = scenario({ nodes: [meeting] }).complete("m", true, noon);
+  const restored = scenario(done).complete("m", false, new Date(2025, 0, 1, 9));
+  assert.deepEqual(scenario(restored).plan(next), ["评审"]);
+  assert.deepEqual(scenario(restored).agenda(next).overdue, []);
+  assert.deepEqual(restored.nodes.find(n => n.id === "m").booking, meeting.booking);
+  assert.deepEqual(restored.records, done.records);
+});
+
+test("恢复后改期到明天，只保留明天的预约", () => {
+  const done = scenario({ nodes: [meeting] }).complete("m", true, noon);
+  const restored = scenario(done).complete("m", false, new Date(2025, 0, 1, 9));
+  const booking = { ...meeting.booking, date: "2025-01-02" };
+  const moved = scenario(restored).edit("m", { type: "schedule", booking }, next);
+  assert.deepEqual(scenario(moved).plan(next), []);
+  assert.deepEqual(scenario(moved).plan(booking.date), ["评审"]);
+});
+
+test("同日预约重新打开只有一项，不重复添加实际时间片", () => {
+  const done = scenario({ nodes: [meeting] }).complete("m", true, noon);
+  const restored = scenario(done).complete("m", false, noon);
+  assert.deepEqual(scenario(restored).plan(day), ["评审"]);
+  assert.deepEqual(restored.records, done.records);
+});
+
+for (const [end, minutes, label] of [["10:03", 63, "1.1h"], ["10:00", 60, "1.0h"]]) {
+  test("三项并行不因录入顺序改变总计和报表：" + label, () => {
+    const long = entry("09:00", end);
+    const short = entry("09:00", minutes === 63 ? "09:02" : "09:05");
+    for (const records of [[long, short, { ...short }], [short, { ...short }, long]]) {
+      const daily = scenario({ records });
+      assert.equal(daily.hours(day, day).total, minutes);
+      const report = daily.report();
+      assert.ok(report.includes("总计：" + label));
+      assert.ok(report.includes("#### 临时工作——" + label));
+    }
+  });
+}
 test("完成日程生成实际记录，重新打开保留记录，再次完成不重复", () => {
   const done = scenario({ nodes: [meeting] }).complete("m", true, noon);
   assert.equal(done.records.length, 1);
@@ -295,7 +343,7 @@ test("已有实际工时的预约按实记，不按预约补齐", () => {
 });
 
 test("重新打开待办可加入今天，常驻项不产生完成状态", () => {
-  const reopened = scenario({ nodes }).complete("done", false, noon, true);
+  const reopened = scenario({ nodes }).complete("done", false, noon);
   assert.deepEqual(reopened.plans[day], ["done"]);
   const unchanged = scenario(reopened).complete("support", true, noon);
   assert.deepEqual(unchanged.nodes, reopened.nodes);
