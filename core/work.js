@@ -1,0 +1,258 @@
+const DailyWork = (() => {
+  const { formatDate, shiftDate, normalizeTime, recordEndDate, recordEndMinute, timeMinute } =
+    typeof module !== "undefined" ? require("./time") : DailyTime;
+
+  function nextId(prefix, collection) {
+    return `${prefix}-${Date.now().toString(36)}-${String(collection.length + 1).padStart(3, "0")}`;
+  }
+
+  const MISC_TASK_NAME = "零碎工作";
+
+  function taskType(node) {
+    return node.fixed ? "standing" : node.taskType ?? "todo";
+  }
+
+  function createTree(state) {
+    function getNode(id) {
+      return state.nodes.find((item) => item.id === id);
+    }
+
+    function nodePath(taskId) {
+      const task = getNode(taskId);
+      const project = getNode(task?.parentId);
+      return project ? [getNode(project.parentId), project, task] : [task];
+    }
+
+    function isMiscTask(node) {
+      return node?.kind === "task" && node.name === MISC_TASK_NAME && getNode(node.parentId)?.kind === "project";
+    }
+
+    function projectMiscTask(projectId) {
+      return state.nodes.find((node) => node.parentId === projectId && isMiscTask(node)) ?? {
+        id: nextId("task", state.nodes), kind: "task", parentId: projectId, name: MISC_TASK_NAME, taskType: "standing",
+        order: firstOrder(projectId), createdAt: new Date().toISOString(),
+      };
+    }
+
+    function taskStatus(task) {
+      if (nodePath(task.id).some((node) => node?.archived)) return "（已归档）";
+      return task.done ? "（已完成）" : "";
+    }
+
+    function firstOrder(parentId) {
+      return state.nodes.reduce((min, node) => node.parentId === parentId ? Math.min(min, node.order) : min, 0) - 1;
+    }
+
+    return { getNode, nodePath, isMiscTask, projectMiscTask, taskStatus, firstOrder };
+  }
+
+  function recentUse(records, getNode) {
+    const taskTimes = new Map();
+    const projectTimes = new Map();
+    const directionTimes = new Map();
+    for (const record of records) {
+      const time = recordEndDate(record) + record.end;
+      const projectId = getNode(record.taskId)?.parentId;
+      const directionId = getNode(projectId)?.parentId ?? null;
+      for (const [times, id] of [[taskTimes, record.taskId], [projectTimes, projectId], [directionTimes, directionId]]) {
+        if (time > (times.get(id) ?? "")) times.set(id, time);
+      }
+    }
+    return { taskTimes, projectTimes, directionTimes };
+  }
+
+  function taskPickerGroups(state, { getNode, taskStatus }, editTaskId) {
+    const { taskTimes, projectTimes, directionTimes } = recentUse(state.records, getNode);
+    const compare = (times) => (a, b) =>
+      (times.get(b.id) ?? "").localeCompare(times.get(a.id) ?? "") || a.order - b.order;
+    const directions = new Map();
+    const projects = new Map();
+    for (const task of state.nodes) {
+      if (task.kind !== "task") continue;
+      const status = taskStatus(task);
+      if (status && task.id !== editTaskId) continue;
+      const project = getNode(task.parentId);
+      const direction = getNode(project?.parentId);
+      const directionId = direction?.id ?? null;
+      if (!directions.has(directionId)) directions.set(directionId, {
+        id: directionId, label: direction?.name ?? "未整理", order: direction?.order ?? Infinity, options: [],
+      });
+      if (!projects.has(task.parentId)) {
+        const group = { id: task.parentId, label: project?.name ?? "—", order: project?.order ?? 0, options: [] };
+        projects.set(task.parentId, group);
+        directions.get(directionId).options.push(group);
+      }
+      projects.get(task.parentId).options.push({ id: task.id, label: task.name + status, name: task.name, order: task.order });
+    }
+    for (const { options } of projects.values()) options.sort(compare(taskTimes));
+    for (const { options } of directions.values()) options.sort(compare(projectTimes));
+    return [...directions.values()].sort(compare(directionTimes));
+  }
+
+  function createPlanner(state, { getNode, nodePath, taskStatus }) {
+    function plannedTasks(date) {
+      const todos = (state.plans[date] ?? []).map(getNode).filter((node) => node && taskType(node) === "todo");
+      const bookings = state.nodes.filter((node) => node.booking?.date === date && taskType(node) === "schedule")
+        .sort((a, b) => a.booking.start.localeCompare(b.booking.start));
+      return [...bookings, ...todos].filter((node) => !nodePath(node.id).some((entry) => entry.archived));
+    }
+
+    function availableTodo(node) {
+      return node?.kind === "task" && taskType(node) === "todo" && !taskStatus(node);
+    }
+
+    function carryOver(today) {
+      if (Object.hasOwn(state.plans, today)) return null;
+      const previous = Object.keys(state.plans).filter(date => date < today && state.plans[date].length).sort().at(-1);
+      if (!previous) return null;
+      const ids = state.plans[previous].filter(id => availableTodo(getNode(id)));
+      return ids.length ? { previous, ids } : null;
+    }
+
+    function dailyPlan(today, sort, historyDays) {
+      const planned = plannedTasks(today);
+      const plannedIds = new Set(planned.map((node) => node.id));
+      const pool = state.nodes.filter((node) => availableTodo(node) && !plannedIds.has(node.id));
+      const byDeadline = (a, b) => (a.deadline || "9999-12-31").localeCompare(b.deadline || "9999-12-31");
+      const rank = { high: 0, medium: 1, low: 2 };
+      // 未设优先级按低优先级处理。
+      const byPriority = (a, b) => (rank[a.priority] ?? 2) - (rank[b.priority] ?? 2);
+      const priorityOrder = (a, b) => byPriority(a, b) || byDeadline(a, b) || a.order - b.order;
+      pool.sort(sort === "deadline"
+        ? (a, b) => byDeadline(a, b) || byPriority(a, b) || a.order - b.order : priorityOrder);
+      const tasks = state.nodes.filter((node) => node.kind === "task" &&
+        !nodePath(node.id).some((entry) => entry.archived));
+      const overdue = tasks.filter((node) => node.booking?.date < today && !node.done);
+      const finished = tasks.filter((node) => node.done && Number.isFinite(Date.parse(node.completedAt)))
+        .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt));
+      const completionDay = (node) => formatDate(new Date(node.completedAt));
+      const completed = finished.filter((node) => completionDay(node) === today);
+      const cutoff = shiftDate(today, -historyDays);
+      const history = finished.filter((node) => completionDay(node) >= cutoff && completionDay(node) < today);
+      return { pool, planned, overdue, completed, history };
+    }
+
+    return { plannedTasks, availableTodo, carryOver, dailyPlan };
+  }
+
+  function editTask(state, getNode, node, { name, type, description, booking, priority, deadline }, today) {
+    if (type === "schedule" && booking.start >= booking.end) return { error: "结束时间需晚于开始时间。" };
+    const existing = getNode(node.id);
+    const converted = Boolean(existing && taskType(existing) !== type);
+    const updated = { ...node, name, taskType: type, description };
+    if (converted) {
+      delete updated.done;
+      delete updated.completedAt;
+    }
+    if (type === "schedule") {
+      updated.booking = booking;
+      if (!node.booking) {
+        updated.originalBooking = booking;
+        updated.bookingId = crypto.randomUUID();
+      }
+    } else {
+      delete updated.booking;
+      delete updated.bookingId;
+    }
+    updated.priority = type === "todo" && priority;
+    updated.deadline = type === "todo" && deadline;
+    for (const key of ["priority", "deadline", "description"]) if (!updated[key]) delete updated[key];
+    const changes = { nodes: existing ? state.nodes.map(item => item === existing ? updated : item) : [...state.nodes, updated] };
+    const planned = state.plans[today] ?? [];
+    if (converted && planned.includes(node.id)) {
+      changes.plans = { ...state.plans, [today]: planned.filter(id => id !== node.id) };
+    }
+    return { changes, converted };
+  }
+
+  function completion(state, node, done, addToToday, now = new Date()) {
+    if (taskType(node) === "standing") return null;
+    const updated = { ...node };
+    if (done) {
+      updated.done = true;
+      updated.completedAt = now.toISOString();
+    } else {
+      delete updated.done;
+      delete updated.completedAt;
+    }
+    const changes = { nodes: state.nodes.map((item) => item === node ? updated : item) };
+    // 完成状态和实际时间片一次写入。重新打开不撤销已经发生的工作。
+    if (updated.done && node.booking && !state.records.some((record) =>
+      record.taskId === node.id && record.bookingId === node.bookingId)) {
+      changes.records = [...state.records, {
+        ...node.booking, id: nextId(node.booking.date.replaceAll("-", ""), state.records),
+        taskId: node.id, taskType: "schedule", bookingId: node.bookingId, content: node.name, note: node.description ?? "",
+      }];
+    }
+    if (!done && addToToday && taskType(node) === "todo") {
+      const today = formatDate(now);
+      const ids = state.plans[today] ?? [];
+      changes.plans = { ...state.plans, [today]: [...new Set([...ids, node.id])] };
+    }
+    return changes;
+  }
+
+  function validateInterval(start, end, endNextDay, quick) {
+    if (quick && !start) return "今天还没有记录，没有可接续的时间，请先填写开始时间。";
+    if (!start || !end) return "请填写有效的时间，例如 9:00、09:00 或 9:5。";
+    const minutes = recordEndMinute({ end, endNextDay }) - timeMinute(start);
+    if (minutes > 1440) return "时间片不能超过 24 小时。";
+    if (minutes <= 0) return quick ? "开始时间需早于当前时间。" : "结束时间需晚于开始时间。";
+  }
+
+  function canRecord(task, project, original, taskStatus) {
+    if (task?.kind !== "task") return false;
+    if (project) return !taskStatus(project);
+    return !taskStatus(task) || task.id === original?.taskId;
+  }
+
+  function prepareRecord(state, { getNode, projectMiscTask, taskStatus }, input, quick) {
+    let { recordId: id, date, taskId, content, note, start, end, endNextDay } = input;
+    if (!date) return { error: "请选择记录日期。" };
+    const selected = getNode(taskId);
+    const project = !quick && selected?.kind === "project" ? selected : null;
+    const task = project ? projectMiscTask(project.id) : selected;
+    const original = state.records.find((record) => record.id === id);
+    if (!canRecord(task, project, original, taskStatus)) return { error: "请选择可用的工作项。" };
+    if (!quick && !content.trim()) return { error: "请填写工作内容。" };
+    start = normalizeTime(start);
+    end = normalizeTime(end);
+    const error = validateInterval(start, end, endNextDay, quick);
+    if (error) return { error };
+    taskId = task.id;
+    const record = {
+      ...original,
+      taskType: original?.taskId === taskId ? original.taskType : taskType(task),
+      bookingId: original?.taskId === taskId ? original.bookingId : task.bookingId,
+      id: id || nextId(date.replaceAll("-", ""), state.records),
+      date, taskId, content: content.trim(), note: note.trim(), start, end,
+    };
+    if (endNextDay) record.endNextDay = true;
+    else delete record.endNextDay;
+    const records = id
+      ? state.records.map((entry) => entry.id === id ? record : entry)
+      : [...state.records, record];
+    return { record, changes: { records, ...(!getNode(taskId) && { nodes: [...state.nodes, task] }) } };
+  }
+
+  // 绑定当前数据快照；写入由调用方提供，业务规则不直接修改快照。
+  function create(state) {
+    const tree = createTree(state);
+    async function saveRecord(input, quick, commit) {
+      const { record, changes, error } = prepareRecord(state, tree, input, quick);
+      if (error) return { error, record: null };
+      return { record: await commit(changes) ? record : null };
+    }
+
+    return {
+      ...tree, ...createPlanner(state, tree), saveRecord,
+      taskPickerGroups: id => taskPickerGroups(state, tree, id),
+      editTask: (node, fields, today) => editTask(state, tree.getNode, node, fields, today),
+      completion: (node, done, addToToday, now) => completion(state, node, done, addToToday, now),
+    };
+  }
+
+  return { create, nextId, MISC_TASK_NAME, taskType };
+})();
+
+if (typeof module !== "undefined") module.exports = DailyWork;

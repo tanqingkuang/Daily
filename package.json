@@ -8,7 +8,9 @@
     "build:mac": "electron-builder --mac dir",
     "build:win": "electron-builder --win portable --x64",
     "desktop": "electron .",
-    "test": "node tests/migrate.test.js && node tests/smoke.js"
+    "test:llt": "node --test tests/migrate.test.js tests/features.test.js tests/storage.test.js",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"core/*.js\" --test-coverage-include=migrate.js tests/migrate.test.js tests/features.test.js tests/storage.test.js",
+    "test": "npm run test:llt && node tests/smoke.js"
   },
   "keywords": [],
   "author": "zhangmeng",
@@ -21,6 +23,7 @@
       "index.html",
       "styles.css",
       "app.js",
+      "core/*.js",
       "lucide-local.js",
       "electron-main.js",
       "preload.js",

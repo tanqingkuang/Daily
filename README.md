@@ -89,8 +89,21 @@ npm run desktop
 测试：
 
 ```bash
+npm run test:llt  # 仅运行迁移与功能规则测试，不启动 Electron
+npm run coverage  # 低层测试代码覆盖率，仅供参考
 npm test
 ```
+
+`npm test` 先运行上述测试，再启动 Electron 验证界面操作。功能用例以用户场景和预期结果为准，例如两项各持续一小时、重叠半小时，预期各计 45 分钟，合计 90 分钟。
+
+详见[功能测试矩阵](docs/功能测试矩阵.md)。`tests/scenario.js` 只对接核心模块，不模拟页面。业务预期写在测试用例中。
+
+核心模块接口：
+
+- `core/time.js`：日期、时间和工时分摊。输入时间片与日期范围，返回总分钟数和各记录分摊分钟数。
+- `core/work.js`：`create(state)` 绑定一次数据快照，提供工作项、规划与时间片操作。完成和转换返回变更字段；时间片保存通过调用方传入的保存函数一次提交。
+- `core/reports.js`：`summarize` 共用统计和筛选逻辑，`markdown` 生成汇报。页面可保留未勾选行，导出不包含这些行。
+- `core/storage.js`：`create(host)` 隔离桌面、本地服务与浏览器存储。桌面保存只发送变更字段；写入成功后页面替换快照，失败保留原状态。
 
 构建 macOS 应用：
 

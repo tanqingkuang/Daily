@@ -420,7 +420,7 @@ async function main() {
       const parent = page.locator(done ? "#plan-pool" : "#plan-list");
       if (!done) await parent.locator("summary").click();
       await parent.locator(`[data-node="${id}"] input`).click();
-      await page.waitForFunction(({ id, done }) => Boolean(getNode(id).done) === done, { id, done });
+      await page.waitForFunction(({ id, done }) => Boolean(state.nodes.find(n => n.id === id).done) === done, { id, done });
       await switchView(page, "work-items");
     }
     const persistedReview = () => JSON.parse(fs.readFileSync(testDataFile, "utf8")).nodes
@@ -622,8 +622,13 @@ async function main() {
       { id: taskId, parent: projectId });
     const disposable = await createNode(page.locator("[data-floating]"), "待删除工作项", "新建浮动工作项");
     await treeAction(disposable, "删除");
+    await dialog.locator('[value="cancel"]').click();
+    await disposable.click({ trial: true, timeout: 3000 });
+    assert.equal(await dialog.isVisible(), false);
+    await treeAction(disposable, "删除");
     await dialog.locator('[value="ok"]').click();
     await disposable.waitFor({ state: "detached" });
+    assert.equal(await dialog.isVisible(), false);
     await switchView(page, "timeline");
     await calendarRecords(page).first().locator("[data-action=edit-record]").click();
     await page.keyboard.press("Escape");
@@ -1028,7 +1033,7 @@ async function main() {
     for (const done of [true, false, true]) {
       if (!done) await list.locator("details.tree-completed summary").first().click();
       await booked.getByRole("checkbox").click();
-      await page.waitForFunction(({ id, done }) => Boolean(getNode(id).done) === done, { id: meetingId, done });
+      await page.waitForFunction(({ id, done }) => Boolean(state.nodes.find(n => n.id === id).done) === done, { id: meetingId, done });
       assert.strictEqual(readDragRecords().length, count + 1);
     }
     const savedBooking = readPlanData().nodes.find((node) => node.id === meetingId);
@@ -1106,7 +1111,10 @@ async function main() {
     await page.locator("#work-map [data-completed]").filter({ has: page.locator('[data-node="old"]') }).locator("summary").click();
     await oldRow.click({ button: "right" });
     await page.locator('#tree-menu [data-action="tree-reopen"]').click();
-    await page.waitForFunction(() => !getNode("old").done && !getNode("old").completedAt);
+    await page.waitForFunction(() => {
+      const old = state.nodes.find(n => n.id === "old");
+      return !old.done && !old.completedAt;
+    });
     assert(!readPlanData().plans[today].includes("old"));
 
     await switchView(page, "timeline");
