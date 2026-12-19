@@ -57,12 +57,13 @@ function normalizeV2(value, invalidBookings = []) {
     .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
   return { schemaVersion: 2, nodes: nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
-    if (node.kind === "task" && projectIds.has(node.parentId) && [MISC_TASK_NAME, "未分类"].includes(node.name)) {
+    if (node.kind === "task" && projectIds.has(node.parentId) && node.name === "未分类" &&
+        !nodes.some((other) => other.parentId === node.parentId && other.kind === "task" && other.name === MISC_TASK_NAME)) {
       normalized.name = MISC_TASK_NAME;
       normalized.taskType = "standing";
       for (const key of ["booking", "originalBooking", "bookingId", "done", "completedAt"]) delete normalized[key];
     }
-    if (node.taskType === "schedule") {
+    if (normalized.taskType === "schedule") {
       const { date, start, end } = node.booking ?? {};
       const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
       if (!validDate(date) || typeof start !== "string" || typeof end !== "string" ||

@@ -844,7 +844,10 @@ function bindTimelineTree() {
     if (task && !saving && !loading) selectEntryTask(task.dataset.taskId);
     const summary = event.target.closest("summary");
     if (!summary) return;
-    if (summary.dataset.projectId && !saving && !loading) selectEntryTask(summary.dataset.projectId);
+    // 只有点项目名才选中零碎工作，点展开箭头或时长只折叠，避免编辑时误改归属。
+    if (summary.dataset.projectId && event.target.closest("summary > span:first-child") && !saving && !loading) {
+      selectEntryTask(summary.dataset.projectId);
+    }
     if (search.value.trim()) { event.preventDefault(); return; }
     const branch = summary.parentElement;
     timelineBranches.set(branch.dataset.treeId, !branch.open);
@@ -1433,6 +1436,11 @@ function bindQuickRecord(form) {
     const from = (!start.hidden && start.value) || toggle.textContent;
     const explicitStart = normalizeTime(start.hidden ? "" : start.value);
     const endNextDay = Boolean(explicitStart && explicitStart > end);
+    // ponytail: 跨天只认 12 小时以内，超出多半是手误（如早上把 10:00 填成开始时间）。
+    if (endNextDay && timeMinute(end) + 1440 - timeMinute(explicitStart) > 720) {
+      await showMessage("开始时间晚于现在。若是昨晚开始的工作，跨天时长不能超过 12 小时。");
+      return;
+    }
     const record = await saveRecord({
       date: endNextDay ? shiftDate(date, -1) : date, endNextDay, taskId: picker.getValue(), content: content.value, note: "",
       start: from, end,
@@ -1443,8 +1451,8 @@ function bindQuickRecord(form) {
     expanded = false;
     if (isMini) refreshMini();
     else {
-      document.querySelector("#timeline-date").value = date;
-      document.querySelector("#entry-form").elements.date.value = date;
+      document.querySelector("#timeline-date").value = record.date;
+      document.querySelector("#entry-form").elements.date.value = record.date;
       refreshUi({ recordsOnly: true });
     }
     updateTime();
