@@ -1705,3 +1705,8 @@ button.timeline-tree-row[aria-pressed="true"] {
 #timeline-tree-rows .timeline-tree-children .timeline-tree-row[data-task-id] { font-size: 12.5px; font-weight: 400; color: #475569; }
 /* 30 分钟以上的空白压缩成矮条，仍可点击补记。 */
 .calendar-gap.calendar-gap-collapsed { display: flex; align-items: center; justify-content: center; font-size: 12px; background: repeating-linear-gradient(135deg, #f8fafc 0 6px, #eef2f7 6px 12px); }
+
+.calendar-record.booking { z-index: 3; }
+.calendar-gap { min-height: 0; overflow: hidden; }
+#entry-next-day { flex: none; white-space: nowrap; }
+#entry-next-day[aria-pressed="true"] { background: #dbeafe; color: #1e40af; }

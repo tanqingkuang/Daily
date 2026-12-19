@@ -28,11 +28,6 @@ function validateV2(value) {
   for (const node of value.nodes) {
     const parent = byId.get(node.parentId);
     if (node.taskType !== undefined && !["todo", "standing", "schedule"].includes(node.taskType)) fail();
-    if (node.taskType === "schedule") {
-      const { date, start, end } = node.booking ?? {};
-      const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-      if (!validDate(date) || !time.test(start) || !time.test(end) || start >= end) fail();
-    }
     if ((node.fixed && node !== temp) || !(
       (node.kind === "direction" && node.parentId === null) ||
       (node.kind === "project" && parent?.kind === "direction") ||
@@ -41,6 +36,7 @@ function validateV2(value) {
   }
   for (const record of value.records) {
     if (byId.get(record?.taskId)?.kind !== "task" ||
+        ("endNextDay" in record && typeof record.endNextDay !== "boolean") ||
         !["id", "date", "start", "end", "content", "note"].every((key) => typeof record[key] === "string")) fail();
   }
   for (const [date, ids] of Object.entries(value.plans)) {
@@ -49,7 +45,7 @@ function validateV2(value) {
   return value;
 }
 
-function normalizeV2(value) {
+function normalizeV2(value, invalidBookings = []) {
   const { nodes, records, plans } = validateV2(value);
   const taskIds = new Set(nodes.filter((node) => node.kind === "task" && node.id !== TEMP_TASK.id)
     .map((node) => node.id));
@@ -58,12 +54,22 @@ function normalizeV2(value) {
     .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
   return { schemaVersion: 2, nodes: nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
-    if (node.kind === "task" && !node.fixed && (!node.taskType || node.taskType === "todo")) {
+    if (node.taskType === "schedule") {
+      const { date, start, end } = node.booking ?? {};
+      const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+      if (!validDate(date) || typeof start !== "string" || typeof end !== "string" ||
+          !time.test(start) || !time.test(end) || start >= end) {
+        invalidBookings.push(node.name);
+        for (const key of ["taskType", "booking", "originalBooking", "bookingId"]) delete normalized[key];
+      }
+    }
+    if (node.kind === "task" && !node.fixed && (!normalized.taskType || normalized.taskType === "todo")) {
       if (["high", "medium", "low"].includes(priority)) normalized.priority = priority;
       if (validDate(deadline)) normalized.deadline = deadline;
     }
     return normalized;
-  }), records, plans: normalizedPlans };
+  }), records: records.map(({ endNextDay, ...record }) =>
+    endNextDay === true ? { ...record, endNextDay } : record), plans: normalizedPlans };
 }
 
 function migrateV1ToV2(v1) {

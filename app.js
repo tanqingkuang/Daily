@@ -53,7 +53,7 @@ async function loadStateFromStorage() {
       }
       return window.dailyWorkStorage.migrate();
     }
-    return normalizeState(loaded);
+    return { ...normalizeState(loaded), invalidBookings: loaded.invalidBookings };
   }
 
   if (window.location.protocol !== "file:") {
@@ -170,6 +170,12 @@ function parseDate(dateString) {
   return new Date(year, month - 1, day);
 }
 
+function shiftDate(day, offset) {
+  const date = parseDate(day);
+  date.setDate(date.getDate() + offset);
+  return formatDate(date);
+}
+
 function formatDate(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -281,7 +287,7 @@ function minutesBetween(start, end) {
 }
 
 function recordMinutes(record) {
-  return minutesBetween(record.start, record.end);
+  return Math.max(0, recordEndMinute(record) - timeMinute(record.start));
 }
 
 function timeMinute(time) {
@@ -289,10 +295,22 @@ function timeMinute(time) {
   return hour * 60 + minute;
 }
 
+function recordEndMinute(record) {
+  return timeMinute(record.end) + (record.endNextDay ? 1440 : 0);
+}
+
+function recordEndDate(record) {
+  return record.endNextDay ? shiftDate(record.date, 1) : record.date;
+}
+
+function recordEndLabel(record) {
+  return (record.endNextDay ? "翌日" : "") + record.end;
+}
+
 function allocateMinutes(records) {
   const byRecord = new Map(records.map((record) => [record, 0]));
   const intervals = [...byRecord.keys()].map((record) => ({
-    record, start: timeMinute(record.start), end: timeMinute(record.end),
+    record, start: timeMinute(record.start), end: recordEndMinute(record),
   })).filter(({ start, end }) => Number.isFinite(end - start) && end > start);
   const points = [...new Set(intervals.flatMap(({ start, end }) => [start, end]))].sort((a, b) => a - b);
   let total = 0;
@@ -562,7 +580,7 @@ function taskPickerGroups(editTaskId) {
   const projectTimes = new Map();
   const directionTimes = new Map();
   for (const record of state.records) {
-    const time = record.date + record.end;
+    const time = recordEndDate(record) + record.end;
     const projectId = getNode(record.taskId)?.parentId;
     const directionId = getNode(projectId)?.parentId ?? null;
     for (const [times, id] of [[taskTimes, record.taskId], [projectTimes, projectId], [directionTimes, directionId]]) {
@@ -885,7 +903,7 @@ function bindTimelineTree() {
     timelineDragged = [];
     if (changed.size && await saveChanges({
       records: state.records.map((record) => changed.has(record)
-        ? { ...record, taskId, bookingId: getNode(taskId).bookingId } : record),
+        ? { ...record, taskId, taskType: taskType(getNode(taskId)), bookingId: getNode(taskId).bookingId } : record),
     })) {
       const form = document.querySelector("#entry-form");
       const previous = [...changed].find((record) => record.id === form.elements.recordId.value);
@@ -920,7 +938,7 @@ function renderTimeline() {
     .map((task) => ({ ...task.booking, taskId: task.id, reservation: true }));
   const blocks = [...records, ...reservations].map((record) => {
     const start = timeMinute(record.start);
-    return { record, start, end: Math.max(start, timeMinute(record.end)) };
+    return { record, start, end: Math.max(start, recordEndMinute(record)) };
   }).sort((a, b) => a.start - b.start);
   const { total, byRecord } = allocateMinutes(records);
   timelineSelection.clear();
@@ -931,7 +949,7 @@ function renderTimeline() {
   const first = blocks[0]?.start ?? 0;
   const last = blocks.reduce((end, block) => Math.max(end, block.end), first);
   const actual = blocks.filter(({ record }) => !record.reservation);
-  const span = actual.length ? actual.reduce((max, block) => Math.max(max, block.end), 0) - actual[0].start : 0;
+  const span = last - first;
   document.querySelector("#timeline-summary").textContent =
     `实际记录 ${(total / 60).toFixed(1)}h · 空白 ${((span - total) / 60).toFixed(1)}h`;
   if (!blocks.length) {
@@ -941,52 +959,66 @@ function renderTimeline() {
 
   const origin = Math.floor(first / 60) * 60;
   const limit = (Math.floor(last / 60) + 1) * 60;
-  const clock = (minute) => [Math.floor(minute / 60), minute % 60]
+  const clock = (minute) => [Math.floor(minute / 60) % 24, minute % 60]
     .map((part) => String(part).padStart(2, "0")).join(":");
+  const clockLabel = (minute) => (minute >= 1440 ? "翌日" : "") + clock(minute);
 
-  // 记录之间的空白：5 分钟以上显示为可补记的虚线块；30 分钟以上压缩成固定高度的矮条。
   const blanks = [];
-  let coveredUntil = null;
-  for (const { start, end } of blocks.filter((block) => block.end > block.start)) {
-    if (coveredUntil !== null && start - coveredUntil >= 5) blanks.push({ from: coveredUntil, to: start });
-    coveredUntil = Math.max(coveredUntil ?? end, end);
+  let coveredUntil = first;
+  for (const { start, end } of actual.filter((block) => block.end > block.start)) {
+    if (start - coveredUntil >= 5) blanks.push({ from: coveredUntil, to: start });
+    coveredUntil = Math.max(coveredUntil, end);
   }
+  if (last > coveredUntil) blanks.push({ from: coveredUntil, to: last });
   const COLLAPSED = 26;
-  const collapsed = blanks.filter(({ from, to }) => to - from >= 30);
+  const collapsed = blanks.filter(({ from, to }) => to - from >= 30 &&
+    !blocks.some(({ record, start, end }) => record.reservation && start < to && end > from));
   const collapsedMinutes = collapsed.reduce((sum, { from, to }) => sum + to - from, 0);
   // 纵向按当天时间范围（扣除压缩的空白）铺满可用高度，每小时最高 96px；最低 24px/小时，再长才滚动。
   const scale = timelineScale(limit - origin - collapsedMinutes, collapsed.length * COLLAPSED);
   timelineLastScale = { span: limit - origin - collapsedMinutes, fixed: collapsed.length * COLLAPSED, scale };
-  const position = (minute) => {
+  // 时间片终点取插入前的坐标，下一段的起点取插入后的坐标。
+  const offsets = [];
+  const position = (minute, endEdge = false) => {
     let y = (minute - origin) * scale;
     for (const { from, to } of collapsed) {
       if (minute <= from) break;
       const inside = Math.min(minute, to) - from;
       y += inside * (COLLAPSED / (to - from) - scale);
     }
+    for (const { at, pixels } of offsets) {
+      if (minute < at || (endEdge && minute === at)) break;
+      y += pixels;
+    }
     return y;
   };
-  const visualEnd = (block) => Math.max(block.end, block.start + 28 / scale);
+  const visualEnd = ({ start, end }) => Math.max(position(end, true), position(start) + 28);
+  for (const { from } of blanks) {
+    const top = position(from);
+    const bottom = actual.reduce((max, block) => block.start < from && block.end <= from
+      ? Math.max(max, visualEnd(block)) : max, top);
+    if (bottom > top) offsets.push({ at: from, pixels: bottom - top });
+  }
 
   let ticks = "";
   let labels = "";
   let lastLabel = -Infinity;
-  // 上限一天，防止异常时间值让循环失控。
-  for (let hour = origin; hour <= limit && hour <= origin + 1440; hour += 60) {
+  // 上限两天，防止异常时间值让循环失控。
+  for (let hour = origin; hour <= limit && hour <= origin + 2880; hour += 60) {
     if (collapsed.some(({ from, to }) => hour > from && hour < to)) continue;
     const top = position(hour);
     ticks += `<div class="calendar-tick" style="top:${top}px"></div>`;
     if (top - lastLabel >= 16) {
-      labels += `<span style="top:${top}px">${clock(hour)}</span>`;
+      labels += `<span style="top:${top}px">${clockLabel(hour)}</span>`;
       lastLabel = top;
     }
   }
 
   const gaps = blanks.map(({ from, to }) => {
     const top = position(from);
-    const short = to - from >= 30 ? ` · ${formatDetailedDuration(to - from)}` : "";
-    return `<button type="button" class="calendar-gap${short ? " calendar-gap-collapsed" : ""}" data-action="fill-gap" data-date="${escapeHtml(date)}"
-      data-start="${clock(from)}" data-end="${clock(to)}" style="top:${top}px;height:${position(to) - top}px">${clock(from)}–${clock(to)} 未记录${short}</button>`;
+    const short = collapsed.some((gap) => gap.from === from) ? ` · ${formatDetailedDuration(to - from)}` : "";
+    return `<button type="button" class="calendar-gap${short ? " calendar-gap-collapsed" : ""}" data-action="fill-gap" data-date="${escapeHtml(from >= 1440 ? shiftDate(date, 1) : date)}"
+      data-start="${clock(from)}" data-end="${clock(to)}" data-next-day="${from < 1440 && to >= 1440}" style="top:${top}px;height:${position(to, true) - top}px">${clockLabel(from)}–${clockLabel(to)} 未记录${short}</button>`;
   }).join("");
   const byProject = new Map();
   for (const block of blocks) {
@@ -1011,7 +1043,7 @@ function renderTimeline() {
     const clusters = [];
     let clusterEnd = -Infinity;
     for (const block of projectBlocks) {
-      if (block.start >= clusterEnd) clusters.push([]);
+      if (position(block.start) >= clusterEnd) clusters.push([]);
       clusters.at(-1).push(block);
       // 按显示高度（含最小高度）判断是否并排，避免短记录压住下一条。
       clusterEnd = Math.max(clusterEnd, visualEnd(block));
@@ -1021,7 +1053,7 @@ function renderTimeline() {
     const projectEntries = clusters.map((cluster) => {
       const columnEnds = [];
       for (const block of cluster) {
-        const available = columnEnds.findIndex((end) => end <= block.start);
+        const available = columnEnds.findIndex((end) => end <= position(block.start));
         block.column = available < 0 ? columnEnds.length : available;
         columnEnds[block.column] = visualEnd(block);
       }
@@ -1030,17 +1062,17 @@ function renderTimeline() {
         if (record.reservation) {
           const task = getNode(record.taskId);
           const label = escapeHtml(task.name);
-          return `<article class="calendar-record booking" style="top:${position(start)}px;height:${position(end) - position(start)}px;left:${column * width}%;width:${width}%">
+          return `<article class="calendar-record booking" style="top:${position(start)}px;height:${position(end, true) - position(start)}px;left:${column * width}%;width:${width}%">
             <button type="button" class="calendar-edit" data-booking="${escapeHtml(task.id)}" title="预约 · ${label}">
               <strong>${escapeHtml(record.start)}–${escapeHtml(record.end)} · 预约</strong><span>${label}</span>
             </button></article>`;
         }
         const id = escapeHtml(record.id);
-        const title = escapeHtml([pathLabel(record.taskId), record.content, record.note].filter(Boolean).join("\n"));
+        const title = escapeHtml([record.start + "–" + recordEndLabel(record), pathLabel(record.taskId), record.content, record.note].filter(Boolean).join("\n"));
         return `<article class="calendar-record${record.id === form.elements.recordId.value ? " calendar-editing" : ""}" data-record-id="${id}" style="top:${position(start)}px;
-          height:${position(end) - position(start)}px;left:${column * width}%;width:${width}%">
+          height:${position(end, true) - position(start)}px;left:${column * width}%;width:${width}%">
           <button type="button" draggable="true" class="calendar-edit" data-action="edit-record" data-id="${id}" title="${title}">
-            <strong>${escapeHtml(record.start)}–${escapeHtml(record.end)}</strong>
+            <strong>${escapeHtml(record.start)}–${escapeHtml(recordEndLabel(record))}</strong>
             <span>${escapeHtml(getNode(record.taskId).name)} · ${escapeHtml(record.content.split(/\r?\n/, 1)[0])}</span>
           </button>
         </article>`;
@@ -1140,7 +1172,7 @@ function buildExportMarkdown() {
         lines.push(`#### ${task.name}——${formatReportDuration(task.minutes)}`);
         task.records.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
           .forEach((record, index) => lines.push(
-            `   ${String.fromCharCode(97 + index)}. ${record.content} —— ${formatReportDuration(recordMinutes(record))}`));
+            `   ${String.fromCharCode(97 + index)}. ${record.content}${record.endNextDay ? `（${record.start}–${recordEndLabel(record)}）` : ""} —— ${formatReportDuration(recordMinutes(record))}`));
         lines.push("");
       }
     }
@@ -1192,6 +1224,7 @@ const VIEW_MOTTOS = {
 function resetEntryForm(defaultStart) {
   const form = document.querySelector("#entry-form");
   form.reset();
+  setEntryNextDay(false);
   form.elements.recordId.value = "";
   form.elements.date.value = document.querySelector("#timeline-date").value || todayString();
   renderEntryTasks(latestRecord(state.records)?.taskId ?? "task-temp");
@@ -1202,6 +1235,10 @@ function resetEntryForm(defaultStart) {
   document.querySelector(".calendar-editing")?.classList.remove("calendar-editing");
 }
 
+function setEntryNextDay(active) {
+  document.querySelector("#entry-next-day").setAttribute("aria-pressed", String(active));
+}
+
 function fillForm(entry) {
   const form = document.querySelector("#entry-form");
   form.elements.date.value = entry.date ?? document.querySelector("#timeline-date").value;
@@ -1210,6 +1247,7 @@ function fillForm(entry) {
   form.elements.note.value = entry.note;
   form.elements.start.value = entry.start;
   form.elements.end.value = entry.end;
+  setEntryNextDay(Boolean(entry.endNextDay));
 }
 
 function editRecord(id) {
@@ -1259,17 +1297,19 @@ async function copyText(text, statusElement) {
   }
 }
 
-async function saveRecord({ recordId: id, date, taskId, content, note, start, end }, quick = false) {
+async function saveRecord({ recordId: id, date, taskId, content, note, start, end, endNextDay }, quick = false) {
   const task = getNode(taskId);
   const original = state.records.find((record) => record.id === id);
   start = normalizeTime(start);
   end = normalizeTime(end);
+  const minutes = recordEndMinute({ end, endNextDay }) - timeMinute(start);
   const error = !date ? "请选择记录日期。"
     : task?.kind !== "task" || (taskStatus(task) && task.id !== original?.taskId) ? "请选择可用的工作项。"
     : !quick && !content.trim() ? "请填写工作内容。"
     : quick && !start ? "今天还没有记录，没有可接续的时间，请先填写开始时间。"
     : !start || !end ? "请填写有效的时间，例如 9:00、09:00 或 9:5。"
-    : start >= end ? (quick ? "开始时间需早于当前时间。" : "结束时间需晚于开始时间。")
+    : minutes > 1440 ? "时间片不能超过 24 小时。"
+    : minutes <= 0 ? (quick ? "开始时间需早于当前时间。" : "结束时间需晚于开始时间。")
     : "";
   if (error) {
     await showMessage(error);
@@ -1278,11 +1318,13 @@ async function saveRecord({ recordId: id, date, taskId, content, note, start, en
 
   const record = {
     ...original,
-    taskType: original?.taskType ?? taskType(task),
+    taskType: original?.taskId === taskId ? original.taskType : taskType(task),
     bookingId: original?.taskId === taskId ? original.bookingId : task.bookingId,
     id: id || nextId(date.replaceAll("-", ""), state.records),
     date, taskId, content: content.trim(), note: note.trim(), start, end,
   };
+  if (endNextDay) record.endNextDay = true;
+  else delete record.endNextDay;
   const records = id
     ? state.records.map((entry) => entry.id === id ? record : entry)
     : [...state.records, record];
@@ -1316,6 +1358,7 @@ function bindQuickRecord(form) {
 
   function updateTime(now = new Date()) {
     const date = formatDate(now);
+    const end = clockTime(now);
     const last = latestRecord(state.records, date);
     start.hidden = !(expanded || !last);
     toggle.hidden = !last || !start.hidden;
@@ -1323,9 +1366,9 @@ function bindQuickRecord(form) {
     toggle.setAttribute("aria-expanded", String(!start.hidden));
     // 展开后留空时仍按接续上一条计算。
     const from = normalizeTime(start.hidden ? "" : start.value) || last?.end;
-    const end = clockTime(now);
-    const minutes = from ? minutesBetween(from, end) : null;
-    duration.textContent = minutes === null || minutes <= 0 ? "→ 现在" : `→ 现在 · 共 ${formatDetailedDuration(minutes)}`;
+    const overnight = !start.hidden && normalizeTime(start.value) && from > end;
+    const minutes = from ? recordEndMinute({ end, endNextDay: overnight }) - timeMinute(from) : null;
+    duration.textContent = minutes === null || minutes <= 0 ? "→ 现在" : `${overnight ? "昨天 " + from + " " : ""}→ 现在 · 共 ${formatDetailedDuration(minutes)}`;
     if (chipDate !== date) {
       chipDate = date;
       renderPlanChips(chips, choose);
@@ -1358,9 +1401,13 @@ function bindQuickRecord(form) {
     const now = new Date();
     const date = formatDate(now);
     updateTime(now);
+    const end = clockTime(now);
+    const from = (!start.hidden && start.value) || toggle.textContent;
+    const explicitStart = normalizeTime(start.hidden ? "" : start.value);
+    const endNextDay = Boolean(explicitStart && explicitStart > end);
     const record = await saveRecord({
-      date, taskId: picker.getValue(), content: content.value, note: "",
-      start: (!start.hidden && start.value) || toggle.textContent, end: clockTime(now),
+      date: endNextDay ? shiftDate(date, -1) : date, endNextDay, taskId: picker.getValue(), content: content.value, note: "",
+      start: from, end,
     }, true);
     if (!record) return;
     content.value = "";
@@ -1373,7 +1420,7 @@ function bindQuickRecord(form) {
       refreshUi({ recordsOnly: true });
     }
     updateTime();
-    status.textContent = `已记录 ${record.start}–${record.end}`;
+    status.textContent = `已记录 ${record.start}–${recordEndLabel(record)}`;
     clearTimeout(feedback);
     feedback = setTimeout(() => { status.textContent = ""; }, 3000);
   });
@@ -1412,6 +1459,18 @@ function bindEntryForm() {
   const cancelEdit = () => {
     if (!saving && form.elements.recordId.value) resetEntryForm();
   };
+  const nextDay = document.querySelector("#entry-next-day");
+  nextDay.onclick = () => setEntryNextDay(nextDay.getAttribute("aria-pressed") !== "true");
+  function normalizeEnd() {
+    const input = form.elements.end;
+    const value = input.value.trim();
+    if (!value.startsWith("翌日")) return;
+    const time = normalizeTime(value.slice(2));
+    if (!time) return;
+    input.value = time;
+    setEntryNextDay(true);
+  }
+  form.elements.end.addEventListener("change", normalizeEnd);
   document.querySelector("#entry-delete").onclick = () => deleteRecord(form.elements.recordId.value);
   view.addEventListener("click", (event) => {
     if (!event.target.closest("[data-booking], [data-record-id], #entry-form, #timeline-side-tree, #timeline-splitter, #timeline-form-splitter, #timeline-date")) cancelEdit();
@@ -1449,11 +1508,14 @@ function bindEntryForm() {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (saving || loading) return;
+    normalizeEnd();
     const formData = new FormData(form);
     const id = formData.get("recordId");
-    const nextRecord = await saveRecord(Object.fromEntries(formData));
+    const nextRecord = await saveRecord({
+      ...Object.fromEntries(formData), endNextDay: nextDay.getAttribute("aria-pressed") === "true",
+    });
     if (!nextRecord) return;
-    document.querySelector("#timeline-date").value = nextRecord.date;
+    document.querySelector("#timeline-date").value = id ? nextRecord.date : recordEndDate(nextRecord);
     // 新增成功后，把结束时间同步为下一条的开始时间，下次只需改结束时间
     resetEntryForm(id ? undefined : nextRecord.end);
     refreshUi({ recordsOnly: true });
@@ -1532,12 +1594,17 @@ function renderPlan() {
   const others = state.nodes.filter((node) => node.kind === "task" && !plannedIds.has(node.id) &&
     !nodePath(node.id).some((entry) => entry.archived));
   const overdue = others.filter((node) => node.booking?.date < today && !node.done);
-  const history = others.filter((node) => node.done);
+  const cutoff = shiftDate(today, -6);
+  const history = others.filter((node) => {
+    if (!node.done || !node.completedAt || !Number.isFinite(Date.parse(node.completedAt))) return false;
+    const day = formatDate(new Date(node.completedAt));
+    return day >= cutoff && day <= today;
+  });
   document.querySelector("#plan-history").innerHTML = history.length ?
-    `<details class="tree-completed"><summary>其他已完成（${history.length}）</summary>${planRows(history)}</details>` : "";
+    `<details class="tree-completed"><summary>7天内完成（${history.length}）</summary>${planRows(history)}</details>` : "";
   document.querySelector("#plan-list").innerHTML = row(getNode("task-temp"), false) +
     planRows(planned.filter((node) => !node.done)) +
-    (completed.length ? `<details class="tree-completed"><summary>已完成（${completed.length}）</summary>${planRows(completed)}</details>` : "") +
+    (completed.length ? `<details class="tree-completed"><summary>今日完成（${completed.length}）</summary>${planRows(completed)}</details>` : "") +
     (overdue.length ? `<details open class="tree-completed"><summary>待确认日程（${overdue.length}）</summary>${planRows(overdue)}</details>` : "") +
     (planned.length || overdue.length ? "" : '<p class="plan-hint">从左边拖入或点 → 加入今天要做的事</p>');
 }
@@ -1820,8 +1887,14 @@ function bindTree() {
     const checkbox = event.target;
     if (!checkbox.matches(".tree-complete")) return;
     const node = getNode(checkbox.closest(".tree-row").dataset.node);
+    if (!await setCompletion(node, checkbox.checked, Boolean(checkbox.closest("#plan-history")))) {
+      checkbox.checked = Boolean(node.done);
+    }
+  }
+
+  async function setCompletion(node, done, addToToday = false) {
     const updated = { ...node };
-    if (checkbox.checked) {
+    if (done) {
       updated.done = true;
       updated.completedAt = new Date().toISOString();
     } else {
@@ -1837,8 +1910,14 @@ function bindTree() {
         taskId: node.id, taskType: "schedule", bookingId: node.bookingId, content: node.name, note: node.description ?? "",
       }];
     }
-    if (await saveChanges(changes)) refreshUi();
-    else checkbox.checked = Boolean(node.done);
+    if (!done && addToToday && taskType(node) === "todo") {
+      const today = todayString();
+      const ids = state.plans[today] ?? [];
+      return savePlan(today, [...new Set([...ids, node.id])], changes);
+    }
+    if (!await saveChanges(changes)) return false;
+    refreshUi();
+    return true;
   }
   bindPlan(editTask, changeCompletion, saveNodes);
 
@@ -1970,6 +2049,7 @@ function bindTree() {
       if (node.kind === "direction") actions.push(["tree-add-project", "新建项目"]);
       if (node.kind === "project") actions.push(["tree-add-task", "新建工作项"]);
       if (node.kind === "task") actions.push(["tree-settings", "设置…"]);
+      if (node.kind === "task" && node.done) actions.push(["tree-reopen", "重新打开"]);
       if (node.kind === "project") actions.push(["tree-description", "编辑描述"]);
       actions.push(["tree-archive", node.archived ? "激活" : "归档"], ["tree-delete", "删除"]);
     }
@@ -1997,6 +2077,7 @@ function bindTree() {
     }
     if (!node || node.fixed) return;
     if (action === "tree-settings") editTask(node);
+    if (action === "tree-reopen" && node.done) await setCompletion(node, false);
     if (action === "tree-description") edit(node);
     if (action === "tree-archive") {
       await saveNodes(state.nodes.map((entry) => entry === node ? { ...entry, archived: !entry.archived } : entry));
@@ -2111,11 +2192,12 @@ function bindEvents() {
     if (!button || saving) return;
     const { action } = button.dataset;
     if (action === "fill-gap") {
-      const { date, start, end } = button.dataset;
+      const { date, start, end, nextDay } = button.dataset;
       resetEntryForm(start);
       const form = document.querySelector("#entry-form");
       form.elements.date.value = date;
       form.elements.end.value = end;
+      setEntryNextDay(nextDay === "true");
       form.elements.content.focus();
     }
   });
@@ -2134,8 +2216,8 @@ function bindEvents() {
 
 function latestRecord(records, date) {
   return records.reduce((latest, record) =>
-    (!date || record.date === date) && (!latest ||
-      record.date + record.end >= latest.date + latest.end) ? record : latest, null);
+    (!date || recordEndDate(record) === date) && (!latest ||
+      recordEndDate(record) + record.end >= recordEndDate(latest) + latest.end) ? record : latest, null);
 }
 
 function clockTime(now) {
@@ -2153,7 +2235,6 @@ function refreshMini() {
   const now = new Date();
   const date = formatDate(now);
   const records = state.records.filter((record) => record.date === date);
-  const last = latestRecord(state.records);
   document.querySelector("#mini-summary").textContent =
     `${Number(date.slice(5, 7))}/${Number(date.slice(8))} 周${"日一二三四五六"[new Date(`${date}T00:00`).getDay()]} · 已记 ${formatDetailedDuration(allocateMinutes(records).total)}`;
   document.querySelector("#mini-ball").textContent = ballElapsed(state.records, now);
@@ -2282,6 +2363,7 @@ function bindMini() {
 
 let expandMini;
 let pendingRecordId;
+let lastBookingWarning;
 async function refreshFromStorage() {
   const shell = document.querySelector(".app-shell");
   loading = true;
@@ -2294,7 +2376,7 @@ async function refreshFromStorage() {
       storageNotice(isMini ? "请回到完整模式读取或升级数据。" : "未升级，应用将退出");
       return false;
     }
-    const { deferCarryOver, ...data } = loaded;
+    const { deferCarryOver, invalidBookings, ...data } = loaded;
     state = data;
     if (!hasLoaded) quickRecord?.refresh(true);
     if (isMini) {
@@ -2316,6 +2398,13 @@ async function refreshFromStorage() {
     hasLoaded = true;
     loading = false;
     storageNotice();
+    const warning = invalidBookings?.join("、");
+    if (!deferCarryOver && warning && warning !== lastBookingWarning) {
+      lastBookingWarning = warning;
+      if (isMini) await expandMini(true);
+      await showMessage(`以下日程的预约时间无效，已转为待办，请重新设置：${warning}`);
+    }
+    if (!warning) lastBookingWarning = undefined;
     if (!isMini && !deferCarryOver) await carryOverPlan();
     return true;
   } catch (error) {

@@ -59,4 +59,28 @@ assert.deepEqual(planned.plans, { "2026-12-17": [assigned.id], "2026-12-18": [] 
 for (const plans of [[], { "2026-12-17": "task" }, { "2026-12-17": [1] }]) {
   assert.throws(() => normalizeV2({ ...result, plans }), /格式异常/);
 }
+const invalidBookings = [];
+const booking = { date: "2026-12-19", start: "09:00", end: "10:00" };
+const schedules = [booking, { ...booking, end: "09:00" }, { ...booking, date: "2026-02-30" },
+  { ...booking, start: "9:00" }, { date: booking.date, start: booking.start }, undefined]
+  .map((value, index) => ({ ...assigned, id: `schedule-${index}`, name: `日程 ${index}`,
+    taskType: "schedule", booking: value, bookingId: "appointment", originalBooking: booking }));
+const repaired = normalizeV2({ ...result, nodes: [...result.nodes, ...schedules] }, invalidBookings);
+assert.deepEqual(invalidBookings, schedules.slice(1).map((node) => node.name));
+assert.deepEqual(repaired.nodes.at(-6), schedules[0]);
+for (const node of repaired.nodes.slice(-5)) {
+  for (const key of ["taskType", "booking", "originalBooking", "bookingId"]) assert(!(key in node));
+}
+assert.deepEqual(repaired.records, result.records);
+for (const endNextDay of [true, false, "true", 1, null]) {
+  const record = { ...result.records[0], start: "22:00", end: "01:30", endNextDay };
+  const normalize = () => normalizeV2({ ...result, records: [record] }).records[0];
+  if (typeof endNextDay === "boolean") {
+    const normalized = normalize();
+    assert.equal(normalized.endNextDay, endNextDay || undefined);
+    assert.equal("endNextDay" in normalized, endNextDay);
+  } else {
+    assert.throws(normalize, /格式异常/);
+  }
+}
 console.log("迁移单元测试通过");

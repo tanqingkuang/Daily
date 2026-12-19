@@ -816,7 +816,7 @@ async function main() {
     assert(!readPlanData().plans[planDate].includes(floating.id));
 
     await list.locator(high).getByRole("checkbox").check();
-    const completedPlan = list.locator("details").filter({ hasText: "已完成（1）" });
+    const completedPlan = list.locator("details").filter({ hasText: "今日完成（1）" });
     await completedPlan.locator("summary").waitFor();
     assert.strictEqual(await completedPlan.getAttribute("open"), null);
     assert.strictEqual(await completedPlan.locator(high).count(), 1);
@@ -901,7 +901,7 @@ async function main() {
     assert(await page.locator("#entry-delete").isDisabled());
     await firstDrag.dragTo(target);
     await page.waitForFunction(() => document.querySelectorAll('[data-project="meeting"] [data-record-id]').length === 2);
-    assert.deepStrictEqual(readDragRecords(), beforeDrag.map((record) => ({ ...record, taskId: "work-smoke-002" })));
+    assert.deepStrictEqual(readDragRecords(), beforeDrag.map((record) => ({ ...record, taskId: "work-smoke-002", taskType: "todo" })));
     assert.strictEqual(await target.locator("[data-duration]").textContent(), "1.0h");
     await firstDrag.click();
     assert.strictEqual(await entry(page, "recordId").inputValue(), "drag-1");
@@ -989,6 +989,90 @@ async function main() {
     await dialog.locator('[value="ok"]').click();
     await booking.waitFor({ state: "detached" });
     assert.strictEqual(readDragRecords().length, count + 2);
+    // 直接写测试文件，覆盖加载时修复而非保存时修复的路径。
+    const recent = { ...fixture.nodes.at(-1), id: "recent", name: "近期完成", parentId: null,
+      completedAt: new Date().toISOString() };
+    const old = { ...recent, id: "old", name: "七天前完成",
+      completedAt: new Date(Date.now() - 8 * 86400000).toISOString() };
+    const reservation = { ...recent, id: "reservation", name: "只有预约", done: false,
+      taskType: "schedule", booking: { date: today, start: "17:00", end: "18:00" } };
+    const invalid = { ...reservation, id: "invalid", name: "预约损坏", booking: { date: today } };
+    const sample = { ...dragRecords[0], id: "short", start: "09:00", end: "09:01" };
+    const raw = JSON.stringify({ ...fixture, nodes: [...fixture.nodes, recent, old, reservation, invalid],
+      records: [sample, { ...sample, id: "later", start: "15:00", end: "15:30" }] });
+    fs.writeFileSync(testDataFile, raw);
+    await page.reload();
+    await dialog.getByText("以下日程的预约时间无效，已转为待办，请重新设置：预约损坏").waitFor();
+    assert.equal(fs.readFileSync(testDataFile, "utf8"), raw);
+    await dialog.locator('[value="ok"]').click();
+    await switchView(page, "plan");
+    const history = page.locator("#plan-history");
+    await history.locator("summary").getByText("7天内完成（1）").click();
+    assert.deepEqual(await history.locator("[data-node]").evaluateAll((nodes) => nodes.map((node) => node.dataset.node)), ["recent"]);
+    await history.locator('[data-node="recent"] input').uncheck();
+    await list.locator('[data-node="recent"]').waitFor();
+    assert(readPlanData().plans[today].includes("recent"));
+    assert.equal(readPlanData().nodes.find((node) => node.id === "invalid").taskType, undefined);
+
+    await switchView(page, "work-items");
+    const oldRow = page.locator('#work-map [data-node="old"]');
+    await page.locator("#work-map [data-completed]").filter({ has: page.locator('[data-node="old"]') }).locator("summary").click();
+    await oldRow.click({ button: "right" });
+    await page.locator('#tree-menu [data-action="tree-reopen"]').click();
+    await page.waitForFunction(() => !getNode("old").done && !getNode("old").completedAt);
+    assert(!readPlanData().plans[today].includes("old"));
+
+    await switchView(page, "timeline");
+    const short = page.locator('[data-record-id="short"]');
+    const compressed = page.locator('[data-action="fill-gap"][data-start="09:01"]');
+    const shortBox = await short.boundingBox();
+    const gapBox = await compressed.boundingBox();
+    assert((await compressed.getAttribute("class")).includes("calendar-gap-collapsed"));
+    assert(shortBox.y + shortBox.height <= gapBox.y + 0.01);
+    const uncoveredBooking = page.locator('[data-action="fill-gap"][data-end="18:00"]');
+    await uncoveredBooking.getByText(/未记录/).waitFor();
+    assert(!(await uncoveredBooking.getAttribute("class")).includes("calendar-gap-collapsed"));
+    await page.locator('[data-booking="reservation"]').click();
+    await taskDialog.waitFor({ state: "visible" });
+    await page.locator("#cancel-task-edit").click();
+
+    const submitEntry = page.locator('#entry-form button[type="submit"]');
+    await short.locator('[data-action="edit-record"]').click();
+    await selectTreeTask(page, "work-smoke-002");
+    await submitEntry.click();
+    await page.waitForFunction(() => state.records.find((record) => record.id === "short").taskType === "todo");
+    await entry(page, "start").fill("22:00");
+    await entry(page, "end").fill("01:30");
+    await entry(page, "content").fill("跨天按钮");
+    await submitEntry.click();
+    await dialog.getByText("结束时间需晚于开始时间。").waitFor();
+    await dialog.locator('[value="ok"]').click();
+    await page.locator("#entry-next-day").click();
+    await submitEntry.click();
+    await page.waitForFunction(() => state.records.some((record) => record.content === "跨天按钮"));
+    assert.equal(readDragRecords().at(-1).endNextDay, true);
+    await page.locator("#timeline-date").fill(today);
+    await page.locator("#timeline-list [data-record-id] strong").getByText("22:00–翌日01:30").waitFor();
+    await page.locator("#timeline-list .calendar-axis").getByText("翌日01:00", { exact: true }).waitFor();
+    const overnightId = readDragRecords().at(-1).id;
+    await page.locator(`[data-record-id="${overnightId}"] [data-action="edit-record"]`).click();
+    assert.equal(await page.locator("#entry-next-day").getAttribute("aria-pressed"), "true");
+    await page.locator("#timeline-summary").click();
+
+    await entry(page, "start").fill("23:00");
+    await entry(page, "end").fill("翌日1:00");
+    await entry(page, "content").fill("跨天前缀");
+    await submitEntry.click();
+    await page.waitForFunction(() => state.records.some((record) => record.content === "跨天前缀"));
+    assert.deepEqual([readDragRecords().at(-1).end, readDragRecords().at(-1).endNextDay], ["01:00", true]);
+    assert.deepEqual(await page.evaluate((date) => {
+      const overnight = state.records.filter((record) => record.endNextDay);
+      document.querySelector("#stats-start-date").value = date;
+      document.querySelector("#stats-end-date").value = date;
+      document.querySelector("#timeline-date").value = date;
+      return [allocateByDate(overnight).total, buildExportMarkdown().includes("翌日01:30")];
+    }, today), [210, true]);
+
     assert.deepStrictEqual(errors, []);
   } finally {
     await electronApp.close();
@@ -1055,22 +1139,27 @@ async function main() {
       }
       const mini = await windowFor(true);
       await mini.waitForFunction(() => !loading);
-      await mini.evaluate(() => { clockTime = () => "15:30"; });
+      await mini.evaluate(() => { clockTime = () => "01:30"; });
       await mini.locator("#mini-ball").click();
       const quick = mini.locator("#mini-quick-record");
-      await quick.locator('[name="start"]').fill("14:30");
+      await quick.locator('[name="start"]').fill("22:00");
+      await quick.locator("[data-quick-duration]").getByText(/昨天 22:00/).waitFor();
       await quick.locator('[name="content"]').fill("规划确认前的小球记录");
       await quick.locator('[name="content"]').press("Enter");
-      await quick.getByText("已记录 14:30–15:30").waitFor();
+      await quick.locator("[data-quick-status]").getByText("已记录 22:00–翌日01:30").waitFor();
       const read = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));
       const before = read().records;
       assert.strictEqual(before.length, 1);
+      const today = await mini.evaluate(() => todayString());
+      assert.equal(before[0].endNextDay, true);
+      assert.equal(before[0].date, await mini.evaluate((date) => shiftDate(date, -1), today));
+      assert.equal(await quick.locator("[data-quick-start]").textContent(), "01:30");
       await mini.locator("#mini-full").click();
       await reminder.getByRole("button", { name: accept ? "移到今天" : "不用了" }).click();
       await full.waitForFunction(() => !saving && !loading && Object.hasOwn(state.plans, todayString()) && state.records.length === 1);
       const after = read();
       assert.deepStrictEqual(after.records, before);
-      assert.deepStrictEqual(after.plans[before[0].date], accept ? ["carry"] : []);
+      assert.deepStrictEqual(after.plans[today], accept ? ["carry"] : []);
     } finally {
       await instance.close();
     }

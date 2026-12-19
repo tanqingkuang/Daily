@@ -101,7 +101,9 @@ async function readState() {
       content, upgraded,
     };
   }
-  return normalizeV2(parsed);
+  const invalidBookings = [];
+  const normalized = normalizeV2(parsed, invalidBookings);
+  return invalidBookings.length ? { ...normalized, invalidBookings } : normalized;
 }
 
 let fullStateReady = false;
