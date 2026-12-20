@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("dailyWorkStorage", {
 });
 
 contextBridge.exposeInMainWorld("dailyWorkWindow", {
+  getVersion: () => ipcRenderer.invoke("window:version"),
   mode: (mode, recordId) => ipcRenderer.invoke("window:mode", mode, recordId),
   expand: (open) => ipcRenderer.invoke("window:expand", open),
   move: (phase) => ipcRenderer.invoke("window:move", phase),

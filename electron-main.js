@@ -294,6 +294,7 @@ function showFull(recordId) {
   fullWindow.show();
 }
 
+ipcMain.handle("window:version", () => app.getVersion());
 ipcMain.handle("window:mode", (event, mode, recordId) => {
   if (mode === "ball" && event.sender === fullWindow?.webContents && windowState.mode === "full") {
     windowState.full = fullWindow.getNormalBounds();

@@ -2243,6 +2243,9 @@ function init() {
     document.querySelector("#mini-ball").hidden = false;
     expandMini = bindMini();
   } else {
+    dailyWindow?.getVersion().then(version => {
+      document.querySelector(".version-badge").textContent = "V" + version;
+    });
     bindEvents();
     resetEntryForm();
     window.lucide?.createIcons();

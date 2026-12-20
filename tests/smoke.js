@@ -68,6 +68,9 @@ async function main() {
     assert.strictEqual(menu.loginEnabled, false);
 
     await page.waitForSelector(".app-shell:not([inert]) #entry-form", { timeout: 10000 });
+    const appVersion = await electronApp.evaluate(({ app }) => app.getVersion());
+    await page.locator(".version-badge").waitFor();
+    assert.strictEqual(await page.textContent(".version-badge"), "V" + appVersion);
 
     const openManual = () => electronApp.evaluate(({ Menu }) => {
       const help = Menu.getApplicationMenu().items.find(item => item.label === "帮助");
