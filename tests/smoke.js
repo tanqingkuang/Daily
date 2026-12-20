@@ -69,6 +69,23 @@ async function main() {
 
     await page.waitForSelector(".app-shell:not([inert]) #entry-form", { timeout: 10000 });
 
+    const openManual = () => electronApp.evaluate(({ Menu }) => {
+      const help = Menu.getApplicationMenu().items.find(item => item.label === "帮助");
+      help.submenu.items.find(item => item.label === "用户手册").click();
+    });
+    await entry(page, "content").fill("未保存的记录");
+    const [manual] = await Promise.all([electronApp.waitForEvent("window"), openManual()]);
+    await manual.locator("h1").waitFor();
+    assert.deepEqual(await manual.locator("h2").allTextContents(), ["一、设计理念", "二、场景指南", "三、基本概念与关系"]);
+    assert.equal(await manual.locator("table tbody tr").count(), 3);
+    await manual.getByRole("link", { name: "场景指南" }).click();
+    await manual.waitForFunction(() => window.scrollY > 0);
+    await openManual();
+    assert.equal(electronApp.windows().length, 2);
+    await manual.close();
+    assert.equal(await entry(page, "content").inputValue(), "未保存的记录");
+    await entry(page, "content").fill("");
+
     const lastSaved = await page.evaluate(async () => {
       const storage = window.dailyWorkStorage;
       const data = await storage.loadState();
@@ -181,7 +198,7 @@ async function main() {
     await search.fill("");
     assert.strictEqual(await treeTask(page, "work-smoke-001").count(), 0);
     await selectTreeTask(page, "task-temp");
-    assert.strictEqual(await page.textContent("#entry-task-path"), "临时工作");
+    assert.strictEqual(await page.textContent("#entry-task-path"), "零碎工作");
     assert.strictEqual(await entry(page, "taskId").inputValue(), "task-temp");
 
     await switchView(page, "work-items");
@@ -399,7 +416,7 @@ async function main() {
     assert.strictEqual(await page.locator('.tree-row[data-node="meeting"] .tree-add').isVisible(), false);
     await page.locator(".tree-archive summary").click();
     const toolRow = page.locator('[data-node="tool"]');
-    await treeAction(toolRow, "激活");
+    await treeAction(toolRow, "取消归档");
     await page.locator('.tree-archive [data-node="tool"]').waitFor({ state: "detached" });
     await switchView(page, "timeline");
     await selectTreeTask(page, "work-smoke-001");
@@ -551,7 +568,7 @@ async function main() {
     await renamed.and(page.locator(".tree-priority-medium")).waitFor();
     await renamed.getByText("明天到期", { exact: true }).waitFor();
     assert.strictEqual(await renamed.evaluate((row) => getComputedStyle(row).borderInlineStartColor), "rgb(245, 158, 11)");
-    assert.strictEqual(await renamed.locator(".tree-name").getAttribute("title"), "工作项设置测试");
+    assert.match(await renamed.locator(".tree-name").getAttribute("title"), /^工作项设置测试\n双击打开设置，右键/);
     const { name, priority, deadline, description } = persistedTask();
     assert.deepStrictEqual({ name, priority, deadline, description }, {
       name: "连续录入测试项", priority: "medium", deadline: deadlineDay, description: "工作项设置测试",
@@ -620,7 +637,7 @@ async function main() {
     await renamed.dragTo(projectRow);
     await page.waitForFunction(({ id, parent }) => state.nodes.find((node) => node.id === id).parentId === parent,
       { id: taskId, parent: projectId });
-    const disposable = await createNode(page.locator("[data-floating]"), "待删除工作项", "新建浮动工作项");
+    const disposable = await createNode(page.locator("[data-floating]"), "待删除工作项", "新建工作项");
     await treeAction(disposable, "删除");
     await dialog.locator('[value="cancel"]').click();
     await disposable.click({ trial: true, timeout: 3000 });
@@ -675,7 +692,7 @@ async function main() {
     await selectTreeTask(page, "task-temp");
     await submit.click();
     await page.locator('[data-project=""] [data-record-id]').first().waitFor();
-    assert((await page.locator('[data-project=""]').textContent()).includes("临时工作"));
+    assert((await page.locator('[data-project=""]').textContent()).includes("零碎工作"));
     // 在首次读取和创建空文件之间模拟云盘恢复已有数据。
     await electronApp.evaluate(() => {
       const files = process.getBuiltinModule("fs/promises");
@@ -804,7 +821,7 @@ async function main() {
     await switchView(page, "timeline");
     const planChips = page.locator("#entry-plan-chips .plan-chip");
     assert.deepStrictEqual(await planChips.evaluateAll((items) => items.map((item) => item.dataset.taskId)), ["task-temp", "carry", "high-early"]);
-    assert.deepStrictEqual(await planChips.allTextContents(), ["临时工作", "carry", "方向/后/high-early"]);
+    assert.deepStrictEqual(await planChips.allTextContents(), ["零碎工作", "carry", "方向/后/high-early"]);
     await planChips.filter({ hasText: "high-early" }).click();
     assert.strictEqual(await entry(page, "taskId").inputValue(), "high-early");
     await switchView(page, "plan");
@@ -999,16 +1016,26 @@ async function main() {
       assert.strictEqual(readDragRecords().find((record) => record.content === content).taskId, tasks[0].id);
     }
     const miscId = miscTasks()[0].id;
+    assert.equal(miscTasks()[0].systemRole, "misc");
+    await switchView(page, "work-items");
+    const protectedRow = page.locator(`#work-map [data-node="${miscId}"]`);
+    if (!await protectedRow.isVisible()) await meeting.locator(".tree-toggle").click();
+    assert.equal(await protectedRow.getAttribute("draggable"), "false");
+    await protectedRow.dblclick();
+    assert.equal(await taskDialog.isVisible(), false);
+    await protectedRow.click({ button: "right" });
+    assert.equal(await page.locator("#tree-menu").isVisible(), false);
+    await switchView(page, "timeline");
     await page.locator(`[data-record-id="${crossDate.id}"] [data-action="edit-record"]`).dragTo(project);
     await page.waitForFunction(({ id, miscId }) => state.records.find((record) => record.id === id)?.taskId === miscId,
       { id: crossDate.id, miscId });
     assert.strictEqual(readDragRecords().find((record) => record.id === crossDate.id).taskId, miscId);
     await switchView(page, "plan");
     assert.strictEqual(await page.locator("#plan-pool").getByText("零碎工作", { exact: true }).count(), 0);
-    assert.strictEqual(await page.locator("#plan-list").getByText("零碎工作", { exact: true }).count(), 0);
+    assert.strictEqual(await page.locator(`#plan-list [data-node="${miscId}"]`).count(), 0);
 
     await switchView(page, "work-items");
-    await treeAction(page.locator("[data-floating]"), "新建浮动工作项");
+    await treeAction(page.locator("[data-floating]"), "新建工作项");
     await taskName.fill("周会");
     await taskDialog.locator('[data-type="schedule"]').click();
     assert(await taskPriority.isHidden());
@@ -1061,7 +1088,7 @@ async function main() {
     assert.strictEqual(readDragRecords().at(-1).taskType, "standing");
 
     await switchView(page, "work-items");
-    await treeAction(page.locator("[data-floating]"), "新建浮动工作项");
+    await treeAction(page.locator("[data-floating]"), "新建工作项");
     await taskName.fill("取消测试");
     await taskDialog.locator('[data-type="schedule"]').click();
     await taskDialog.locator("[name=start]").fill("16:00");
@@ -1110,7 +1137,14 @@ async function main() {
     const oldRow = page.locator('#work-map [data-node="old"]');
     await page.locator("#work-map [data-completed]").filter({ has: page.locator('[data-node="old"]') }).locator("summary").click();
     await oldRow.click({ button: "right" });
-    await page.locator('#tree-menu [data-action="tree-reopen"]').click();
+    const completedMenu = page.locator("#tree-menu");
+    await completedMenu.waitFor();
+    assert.doesNotMatch(await completedMenu.innerText(), /重新打开|取消完成|归档/);
+    await page.keyboard.press("Escape");
+    await switchView(page, "plan");
+    await history.locator("select").selectOption({ label: "全部" });
+    assert.deepEqual(await historyIds(), ["old", "done"]);
+    await history.getByRole("checkbox", { name: "取消完成：八天前完成" }).uncheck();
     await page.waitForFunction(() => {
       const old = state.nodes.find(n => n.id === "old");
       return !old.done && !old.completedAt;

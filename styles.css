@@ -661,6 +661,8 @@ button {
   gap: 20px;
 }
 
+.stats-grid[hidden] { display: none; }
+
 .stat-panel {
   padding: 18px;
 }
@@ -1582,6 +1584,7 @@ details[open] > summary.timeline-tree-row::before {
 
 #timeline-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(min(200px, 48%), 1fr) 8px clamp(min(180px, 45%), var(--entry-height, 42%), calc(100% - min(200px, 48%) - 8px));
   flex: 1;
   min-width: 0;
@@ -1593,6 +1596,7 @@ details[open] > summary.timeline-tree-row::before {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
 
 #timeline-side-tree {
@@ -1643,6 +1647,20 @@ details[open] > summary.timeline-tree-row::before {
 
 #entry-form {
   padding: 12px;
+}
+
+#entry-task-path, #entry-form .plan-chip {
+  overflow-wrap: anywhere;
+}
+
+#entry-form .plan-chip {
+  max-width: 100%;
+  white-space: normal;
+}
+
+#entry-plan-chips {
+  max-height: 64px;
+  overflow-y: auto;
 }
 
 #entry-form .panel-header {
@@ -1731,7 +1749,7 @@ button.timeline-tree-row[aria-pressed="true"] {
 .calendar-record.booking { z-index: 3; }
 .calendar-gap { min-height: 0; overflow: hidden; }
 #entry-next-day { flex: none; white-space: nowrap; }
-#entry-next-day[aria-pressed="true"] { background: #dbeafe; color: #1e40af; }
+#entry-next-day[aria-pressed="true"] { background: #dbeafe; color: #1e40af; box-shadow: inset 0 0 0 1px #93c5fd; }
 
 .timeline-tree-row[data-project-id][aria-current="true"] {
   background: #dbeafe;

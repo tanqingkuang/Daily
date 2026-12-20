@@ -27,8 +27,14 @@ function validateV2(value) {
   const temp = byId.get(TEMP_TASK.id);
   if (!temp?.fixed || temp.name !== TEMP_TASK.name || temp.kind !== "task" ||
       temp.parentId !== null || temp.done || temp.archived) fail();
+  const miscProjects = new Set();
   for (const node of value.nodes) {
     const parent = byId.get(node.parentId);
+    if (node.systemRole === "misc") {
+      if (node.kind !== "task" || parent?.kind !== "project" || node.taskType !== "standing" ||
+          node.archived || node.done || miscProjects.has(node.parentId)) fail();
+      miscProjects.add(node.parentId);
+    }
     if (node.taskType !== undefined && !["todo", "standing", "schedule"].includes(node.taskType)) fail();
     if ((node.fixed && node !== temp) || !(
       (node.kind === "direction" && node.parentId === null) ||
@@ -50,18 +56,21 @@ function validateV2(value) {
 function normalizeV2(value, invalidBookings = []) {
   const { nodes, records, plans } = validateV2(value);
   const projectIds = new Set(nodes.filter((node) => node.kind === "project").map((node) => node.id));
-  const taskIds = new Set(nodes.filter((node) => node.kind === "task" && node.id !== TEMP_TASK.id)
-    .map((node) => node.id));
-  const normalizedPlans = Object.fromEntries(Object.entries(plans)
-    .filter(([date]) => validDate(date))
-    .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
-  return { schemaVersion: 2, nodes: nodes.map((node) => {
+  const marked = new Set(nodes.filter(node => node.systemRole === "misc").map(node => node.parentId));
+  const normalizedNodes = nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
     if (node.kind === "task" && projectIds.has(node.parentId) && node.name === "未分类" &&
         !nodes.some((other) => other.parentId === node.parentId && other.kind === "task" && other.name === MISC_TASK_NAME)) {
       normalized.name = MISC_TASK_NAME;
       normalized.taskType = "standing";
       for (const key of ["booking", "originalBooking", "bookingId", "done", "completedAt"]) delete normalized[key];
+    }
+    // 沿用旧版「未分类」转换规则；不能仅凭「零碎工作」这个名称接管同名项。
+    if (node.kind === "task" && projectIds.has(node.parentId) && !marked.has(node.parentId) &&
+        (/^task-v1-\d+$/.test(node.id) || node.name === "未分类") && normalized.name === MISC_TASK_NAME &&
+        normalized.taskType === "standing" && !normalized.archived && !normalized.done) {
+      normalized.systemRole = "misc";
+      marked.add(node.parentId);
     }
     if (normalized.taskType === "schedule") {
       const { date, start, end } = node.booking ?? {};
@@ -77,7 +86,13 @@ function normalizeV2(value, invalidBookings = []) {
       if (validDate(deadline)) normalized.deadline = deadline;
     }
     return normalized;
-  }), records: records.map(({ endNextDay, ...record }) =>
+  });
+  const taskIds = new Set(normalizedNodes.filter(node => node.kind === "task" && !node.fixed && !node.systemRole)
+    .map(node => node.id));
+  const normalizedPlans = Object.fromEntries(Object.entries(plans)
+    .filter(([date]) => validDate(date))
+    .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
+  return { schemaVersion: 2, nodes: normalizedNodes, records: records.map(({ endNextDay, ...record }) =>
     endNextDay === true ? { ...record, endNextDay } : record), plans: normalizedPlans };
 }
 
@@ -102,7 +117,7 @@ function migrateV1ToV2(v1) {
     const projectId = add("project", parentId, item.name, {
       description: item.description, archived: item.archived,
     });
-    tasks.set(item.id, add("task", projectId, MISC_TASK_NAME, { taskType: "standing" }));
+    tasks.set(item.id, add("task", projectId, MISC_TASK_NAME, { taskType: "standing", systemRole: "misc" }));
   }
   const records = v1.records.map(({ id, date, start, end, workItemId, content, note = "" }) =>
     ({ id, date, start, end, taskId: (workItemId ? tasks.get(workItemId) : undefined) ?? TEMP_TASK.id, content, note }));

@@ -1,4 +1,5 @@
 const DailyReports = (() => {
+  const { displayName } = typeof module !== "undefined" ? require("./work") : DailyWork;
   const { allocateRange, recordMinutes, recordEndLabel, formatReportDuration } =
     typeof module !== "undefined" ? require("./time") : DailyTime;
 
@@ -10,9 +11,7 @@ const DailyReports = (() => {
   function summarize(records, nodePath, range, filters, keepExcluded = false) {
     function reportPath(taskId) {
       const path = nodePath(taskId);
-      return path.length === 3 ? path : [
-        { id: null, name: "未整理" }, { id: null, name: "浮动工作项" }, ...path,
-      ];
+      return path.length === 3 ? path : [{ id: null, name: "未整理" }, ...path];
     }
 
     function groupRecords(records, byRecord) {
@@ -20,7 +19,7 @@ const DailyReports = (() => {
       for (const record of records) {
         let siblings = groups;
         for (const node of reportPath(record.taskId)) {
-          if (!siblings.has(node.id)) siblings.set(node.id, { ...node, minutes: 0, children: new Map(), records: [] });
+          if (!siblings.has(node.id)) siblings.set(node.id, { ...node, name: displayName(node), minutes: 0, children: new Map(), records: [] });
           const group = siblings.get(node.id);
           group.minutes += byRecord.get(record) ?? 0;
           group.records.push(record);
@@ -32,7 +31,7 @@ const DailyReports = (() => {
 
     const { total, byRecord } = allocateRange(records, range, record => {
       const [direction, project] = reportPath(record.taskId);
-      return !filters.excludedTypes.has(direction.id) && !filters.excludedWorkItems.has(project.id);
+      return !filters.excludedTypes.has(direction.id) && (direction.id === null || !filters.excludedWorkItems.has(project.id));
     });
     const rows = keepExcluded
       ? records.filter(r => r.date >= range.start && r.date <= range.end)
@@ -46,10 +45,11 @@ const DailyReports = (() => {
     for (const direction of groups) {
       const percent = total ? direction.minutes / total * 100 : 0;
       lines.push(`## ${direction.name}——${formatReportDuration(direction.minutes)}：${percent.toFixed(1)}%`, "");
-      for (const project of byMinutes(direction.children)) {
-        lines.push(`### ${project.name}——${formatReportDuration(project.minutes)}`, "");
-        for (const task of byMinutes(project.children)) {
-          lines.push(`#### ${task.name}——${formatReportDuration(task.minutes)}`);
+      for (const child of byMinutes(direction.children)) {
+        const direct = direction.id === null;
+        if (!direct) lines.push(`### ${child.name}——${formatReportDuration(child.minutes)}`, "");
+        for (const task of direct ? [child] : byMinutes(child.children)) {
+          lines.push(`${direct ? "###" : "####"} ${task.name}——${formatReportDuration(task.minutes)}`);
           task.records.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
             .forEach((record, index) => lines.push(
               `   ${String.fromCharCode(97 + index)}. ${record.content}${record.endNextDay ? `（${record.start}–${recordEndLabel(record)}）` : ""} —— ${formatReportDuration(recordMinutes(record))}`));

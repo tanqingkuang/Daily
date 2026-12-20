@@ -21,6 +21,8 @@
     "productName": "每日工作记录",
     "files": [
       "index.html",
+      "manual.html",
+      "docs/用户手册.md",
       "styles.css",
       "app.js",
       "core/*.js",
@@ -48,5 +50,8 @@
     "electron": "^42.4.0",
     "electron-builder": "^26.15.3",
     "playwright": "^1.60.0"
+  },
+  "dependencies": {
+    "marked": "18.0.11"
   }
 }

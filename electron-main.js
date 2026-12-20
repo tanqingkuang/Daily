@@ -418,6 +418,23 @@ ipcMain.handle("state:save", (event, changes) => enqueueStorage(async () => {
 }));
 ipcMain.handle("state:data-file", () => getDataFile());
 
+let manualWindow;
+function showManual() {
+  if (manualWindow) {
+    if (manualWindow.isMinimized()) manualWindow.restore();
+    manualWindow.show();
+    manualWindow.focus();
+    return;
+  }
+  manualWindow = new BrowserWindow({
+    title: "用户手册", width: 760, height: 740, minWidth: 420, minHeight: 360,
+    backgroundColor: "#ffffff",
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  manualWindow.on("closed", () => { manualWindow = null; });
+  manualWindow.loadFile(path.join(__dirname, "manual.html"));
+}
+
 function setApplicationMenu(loginOptions) {
   const canSetLogin = app.isPackaged && (process.platform === "win32" || process.platform === "darwin");
   const about = {
@@ -442,7 +459,11 @@ function setApplicationMenu(loginOptions) {
         item.checked = app.getLoginItemSettings(loginOptions).openAtLogin;
       },
     }] },
-    { label: "帮助", submenu: [about] },
+    { label: "帮助", submenu: [
+      { label: "用户手册", click: showManual },
+      { type: "separator" },
+      about,
+    ] },
   ];
   if (process.platform === "darwin") {
     template.unshift(

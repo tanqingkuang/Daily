@@ -8,8 +8,17 @@ const DailyWork = (() => {
 
   const MISC_TASK_NAME = "零碎工作";
 
+  function isSystemTask(node) {
+    return node?.kind === "task" && (node.fixed || node.systemRole === "misc");
+  }
+
+  function displayName(node) {
+    if (isSystemTask(node)) return MISC_TASK_NAME;
+    return node.kind === "task" && node.name === MISC_TASK_NAME ? "零碎工作（独立项）" : node.name;
+  }
+
   function taskType(node) {
-    return node.fixed ? "standing" : node.taskType ?? "todo";
+    return isSystemTask(node) ? "standing" : node.taskType ?? "todo";
   }
 
   function createTree(state) {
@@ -24,18 +33,22 @@ const DailyWork = (() => {
     }
 
     function isMiscTask(node) {
-      return node?.kind === "task" && node.name === MISC_TASK_NAME && getNode(node.parentId)?.kind === "project";
+      return isSystemTask(node) && getNode(node.parentId)?.kind === "project";
     }
 
     function projectMiscTask(projectId) {
       return state.nodes.find((node) => node.parentId === projectId && isMiscTask(node)) ?? {
-        id: nextId("task", state.nodes), kind: "task", parentId: projectId, name: MISC_TASK_NAME, taskType: "standing",
+        id: nextId("task", state.nodes), kind: "task", parentId: projectId, name: MISC_TASK_NAME, taskType: "standing", systemRole: "misc",
         order: firstOrder(projectId), createdAt: new Date().toISOString(),
       };
     }
 
+    function archivedAncestor(task) {
+      return nodePath(task.id).find((node) => node?.archived);
+    }
+
     function taskStatus(task) {
-      if (nodePath(task.id).some((node) => node?.archived)) return "（已归档）";
+      if (archivedAncestor(task)) return "（已归档）";
       return task.done ? "（已完成）" : "";
     }
 
@@ -43,7 +56,7 @@ const DailyWork = (() => {
       return state.nodes.reduce((min, node) => node.parentId === parentId ? Math.min(min, node.order) : min, 0) - 1;
     }
 
-    return { getNode, nodePath, isMiscTask, projectMiscTask, taskStatus, firstOrder };
+    return { getNode, nodePath, isMiscTask, projectMiscTask, taskStatus, archivedAncestor, firstOrder };
   }
 
   function recentUse(records, getNode) {
@@ -82,21 +95,22 @@ const DailyWork = (() => {
         projects.set(task.parentId, group);
         directions.get(directionId).options.push(group);
       }
-      projects.get(task.parentId).options.push({ id: task.id, label: task.name + status, name: task.name, order: task.order });
+      const name = displayName(task);
+      projects.get(task.parentId).options.push({ id: task.id, label: name + status, name, order: task.order });
     }
     for (const { options } of projects.values()) options.sort(compare(taskTimes));
     for (const { options } of directions.values()) options.sort(compare(projectTimes));
     return [...directions.values()].sort(compare(directionTimes));
   }
 
-  function createPlanner(state, { getNode, nodePath, taskStatus }) {
+  function createPlanner(state, { getNode, archivedAncestor, taskStatus }) {
     function plannedTasks(date) {
       // 恢复的异日日程也进入当天计划，原预约仍只在预约日自动列出。
       const manual = (state.plans[date] ?? []).map(getNode).filter(node =>
         node && (taskType(node) === "todo" || (taskType(node) === "schedule" && node.booking.date !== date)));
       const bookings = state.nodes.filter((node) => node.booking?.date === date && taskType(node) === "schedule")
         .sort((a, b) => a.booking.start.localeCompare(b.booking.start));
-      return [...bookings, ...manual].filter((node) => !nodePath(node.id).some((entry) => entry.archived));
+      return [...bookings, ...manual].filter((node) => !archivedAncestor(node));
     }
 
     function availableTodo(node) {
@@ -122,15 +136,17 @@ const DailyWork = (() => {
       const priorityOrder = (a, b) => byPriority(a, b) || byDeadline(a, b) || a.order - b.order;
       pool.sort(sort === "deadline"
         ? (a, b) => byDeadline(a, b) || byPriority(a, b) || a.order - b.order : priorityOrder);
-      const tasks = state.nodes.filter((node) => node.kind === "task" &&
-        !nodePath(node.id).some((entry) => entry.archived));
-      const overdue = tasks.filter((node) => node.booking?.date < today && !node.done && !plannedIds.has(node.id));
+      const tasks = state.nodes.filter((node) => node.kind === "task");
+      const overdue = tasks.filter((node) => node.booking?.date < today && !node.done &&
+        !plannedIds.has(node.id) && !archivedAncestor(node));
       const finished = tasks.filter((node) => node.done && Number.isFinite(Date.parse(node.completedAt)))
         .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt));
       const completionDay = (node) => formatDate(new Date(node.completedAt));
       const completed = finished.filter((node) => completionDay(node) === today);
-      const cutoff = shiftDate(today, -historyDays);
+      const cutoff = historyDays === 0 ? "" : shiftDate(today, -historyDays);
       const history = finished.filter((node) => completionDay(node) >= cutoff && completionDay(node) < today);
+      // 旧版完成项可能没有时间戳，仅在「全部」末尾列出。
+      if (historyDays === 0) history.push(...tasks.filter(node => node.done && !Number.isFinite(Date.parse(node.completedAt))));
       return { pool, planned, overdue, completed, history };
     }
 
@@ -138,6 +154,7 @@ const DailyWork = (() => {
   }
 
   function editTask(state, getNode, node, { name, type, description, booking, priority, deadline }, today) {
+    if (isSystemTask(node)) return { error: "系统内置的零碎工作不能修改。" };
     if (type === "schedule" && booking.start >= booking.end) return { error: "结束时间需晚于开始时间。" };
     const existing = getNode(node.id);
     const converted = Boolean(existing && taskType(existing) !== type);
@@ -251,11 +268,11 @@ const DailyWork = (() => {
       ...tree, ...createPlanner(state, tree), saveRecord,
       taskPickerGroups: id => taskPickerGroups(state, tree, id),
       editTask: (node, fields, today) => editTask(state, tree.getNode, node, fields, today),
-      completion: (node, done, now) => completion(state, node, done, now),
+      completion: (node, done, now) => tree.archivedAncestor(node) ? null : completion(state, node, done, now),
     };
   }
 
-  return { create, nextId, MISC_TASK_NAME, taskType };
+  return { create, nextId, MISC_TASK_NAME, taskType, isSystemTask, displayName };
 })();
 
 if (typeof module !== "undefined") module.exports = DailyWork;

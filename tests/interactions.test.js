@@ -113,3 +113,74 @@ test("从池中完成进入今日完成，取消完成回到今日待办并持�
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).plans[today], ["beta"]);
   assert.equal(await page.locator('#plan-list [data-node="beta"]').count(), 1);
 });
+
+test("项目归档保留今日完成和工时，取消归档不改变完成状态", async () => {
+  await moveEditedRecord();
+  await page.click('.nav-item[data-view="plan"]');
+  await page.click('#plan-pool [data-node="alpha"] input');
+  await page.locator('#plan-list .tree-completed [data-node="alpha"] input:checked').waitFor({ state: "attached" });
+  const saved = JSON.parse(fs.readFileSync(file));
+  const row = page.locator('#work-map [data-node="p"]');
+  for (const action of ["归档", "取消归档"]) {
+    await page.click('.nav-item[data-view="work-items"]');
+    if (action === "取消归档") await page.locator("#work-map .tree-archive summary").click();
+    await row.click({ button: "right" });
+    await page.locator("#tree-menu").getByRole("button", { name: action, exact: true }).click();
+    await page.locator('#work-map .tree-archive [data-node="p"]').waitFor({
+      state: action === "归档" ? "attached" : "detached",
+    });
+    await page.click('.nav-item[data-view="plan"]');
+    await page.getByText("今日完成（1）").click();
+    const checkbox = page.getByRole("checkbox", { name: "取消完成：alpha" });
+    assert.ok(await checkbox.isChecked());
+    assert.equal(await checkbox.isDisabled(), action === "归档");
+    if (action === "归档") assert.match(await checkbox.getAttribute("title"), /「p」取消归档/);
+    const current = JSON.parse(fs.readFileSync(file));
+    assert.deepEqual(current.records, saved.records);
+    assert.deepEqual(current.plans, saved.plans);
+    assert.deepEqual(current.nodes.find(n => n.id === "alpha"), saved.nodes.find(n => n.id === "alpha"));
+  }
+});
+
+test("首次录入引导与统计空白提示随数据切换，搜索无结果有反馈", async () => {
+  await page.fill("#timeline-tree-search", "无匹配结果");
+  await page.getByText(/没有匹配的工作项/).waitFor();
+  await page.click('#date-nav [data-step="1"]');
+  await page.getByText(/在下方直接记一笔/).waitFor();
+  await page.click('.nav-item[data-view="stats"]');
+  await page.locator("#stats-empty").waitFor();
+  assert.equal(await page.isVisible(".stats-grid"), false);
+  await page.click('.nav-item[data-view="timeline"]');
+  await page.click('#date-nav [data-step="0"]');
+  await page.click('.nav-item[data-view="stats"]');
+  assert.ok(await page.isVisible(".stats-grid"));
+  assert.equal(await page.isVisible("#stats-empty"), false);
+  assert.match(await page.locator("[data-stats-filter]").first().getAttribute("title"), /重新计算/);
+});
+
+test("多项目只在时间线内横向滚动，不遮挡工作树和保存按钮", async () => {
+  const busy = structuredClone(data);
+  for (let i = 0; i < 12; i++) {
+    const id = "task-" + i;
+    busy.nodes.push({ ...data.nodes[2], id: "p" + i, name: "项目" + i },
+      { ...data.nodes[3], id, name: "准备评审材料" + i, parentId: "p" + i });
+    busy.plans[today].push(id);
+    busy.records.push({ ...data.records[0], id: "r" + i, taskId: id });
+  }
+  await page.evaluate(d => window.dailyWorkStorage.saveState(d), busy);
+  await page.reload();
+  await block.waitFor();
+  const bounds = await page.evaluate(() => {
+    const calendar = document.querySelector(".calendar-scroll");
+    const save = document.querySelector("#entry-form [type=submit]");
+    const tree = document.querySelector("#timeline-side-tree");
+    calendar.scrollLeft = 200;
+    return {
+      left: calendar.scrollLeft, right: calendar.getBoundingClientRect().right,
+      tree: tree.getBoundingClientRect().left, save: save.getBoundingClientRect().right,
+    };
+  });
+  assert.ok(bounds.right <= bounds.tree, JSON.stringify(bounds));
+  assert.ok(bounds.save <= bounds.tree);
+  assert.ok(bounds.left > 0);
+});

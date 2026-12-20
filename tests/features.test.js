@@ -95,8 +95,8 @@ test("导出只列所选日，汇总按分摊计，未整理夜班明细保留�
   ] }).report();
   assert.match(report, /总计：1\.8h/);
   assert.match(report, /## 未整理——1\.8h：100\.0%/);
-  assert.match(report, /### 浮动工作项——1\.8h/);
-  assert.match(report, /#### 临时工作——1\.8h/);
+  assert.match(report, /^### 零碎工作——1\.8h$/m);
+  assert.doesNotMatch(report, /浮动工作项|临时工作/);
   assert.match(report, /巡检.*翌日01:00.*2\.0h/);
   assert.doesNotMatch(report, /早会/);
 });
@@ -196,6 +196,17 @@ test("所有方向取消勾选后汇总为零，不导出任何明细", () => {
 });
 
 const draft = { taskId: "p", date: day, start: "9", end: "1030", content: " 写文档 " };
+for (const taskType of ["todo", "schedule", "standing"]) {
+  test("项目记时不能占用用户同名项：" + taskType, async () => {
+    const named = { kind: "task", taskType, id: "custom", name: "零碎工作", parentId: "p", order: 1 };
+    const result = await scenario({ nodes: [...parallel.nodes, named] }).save(draft);
+    assert.notEqual(result.record.taskId, named.id);
+    assert.deepEqual(result.changes.nodes.find(n => n.id === named.id), named);
+    const daily = scenario(result.changes);
+    assert.ok(daily.edit(result.record.taskId, { name: "不能改", type: "todo" }, day).error);
+    assert.ok(!daily.edit(named.id, { name: "可以改", type: "todo" }, day).error);
+  });
+}
 test("首次记到项目，零碎工作与时间片一次保存，再记一条复用原工作项", async () => {
   const first = await scenario(parallel).save(draft);
   const misc = first.changes.nodes.filter(n => n.parentId === "p" && n.name === "零碎工作");
@@ -253,15 +264,31 @@ test("日程已转为待办，修改旧记录保留当时的类型与预约关�
   assert.equal(moved.record.taskType, "standing");
 });
 
-test("历史完成包含第 7 或第 30 天，不含今天；倒序且排除归档", () => {
+test("历史完成按日期倒序，全部范围保留早期及无完成日期的旧工作项", () => {
   const finished = [0, 8, 30, 7, 1, 31].map(days => ({
     kind: "task", id: String(days), name: String(days), done: true,
     completedAt: new Date(2024, 11, 31 - days, 12).toISOString(),
   }));
-  const daily = scenario({ nodes: [...finished, { ...finished[4], id: "archived", archived: true }] });
+  const daily = scenario({ nodes: [...finished, { kind: "task", id: "legacy", name: "旧项", done: true }] });
   assert.deepEqual(daily.agenda(day).completed, ["0"]);
   assert.deepEqual(daily.agenda(day).history, ["1", "7"]);
   assert.deepEqual(daily.agenda(day, "priority", 30).history, ["1", "7", "8", "30"]);
+  assert.deepEqual(daily.agenda(day, "priority", 0).history, ["1", "7", "8", "30", "31", "旧项"]);
+});
+
+test("归档方向、项目或工作项保留今日及历史完成，不再提示过期日程", () => {
+  for (const archived of ["d", "p", "task"]) {
+    const daily = scenario({ nodes: [
+      { kind: "direction", id: "d", archived: archived === "d" },
+      { kind: "project", id: "p", parentId: "d", archived: archived === "p" },
+      ...[0, 1].map(days => ({ kind: "task", id: String(days), name: String(days), parentId: "p",
+        done: true, archived: archived === "task", completedAt: new Date(2024, 11, 31 - days, 12).toISOString() })),
+      { ...meeting, parentId: "p", archived: archived === "task", booking: { ...meeting.booking, date: "2024-12-30" } },
+    ] });
+    assert.deepEqual(daily.agenda(day).completed, ["0"]);
+    assert.deepEqual(daily.agenda(day).history, ["1"]);
+    assert.deepEqual(daily.agenda(day).overdue, []);
+  }
 });
 
 test("切换排序只改变待办顺序，已规划项不回池，过期会议待确认", () => {
@@ -321,7 +348,7 @@ for (const [end, minutes, label] of [["10:03", 63, "1.1h"], ["10:00", 60, "1.0h"
       assert.equal(daily.hours(day, day).total, minutes);
       const report = daily.report();
       assert.ok(report.includes("总计：" + label));
-      assert.ok(report.includes("#### 临时工作——" + label));
+      assert.ok(report.includes("### 零碎工作——" + label));
     }
   });
 }

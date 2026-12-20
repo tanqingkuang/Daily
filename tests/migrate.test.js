@@ -31,7 +31,8 @@ for (const project of projects) {
 }
 const misc = result.nodes.find((node) => node.parentId === projects[0].id);
 assert.equal(misc.taskType, "standing");
-const { taskType: _miscType, ...assigned } = { ...misc, name: "普通任务" };
+assert.equal(misc.systemRole, "misc");
+const { taskType: _miscType, systemRole: _role, ...assigned } = { ...misc, name: "普通任务" };
 const attributes = { priority: "high", deadline: "2026-12-20" };
 function normalizeTask(id, fields) {
   return normalizeV2({ ...result, nodes: result.nodes.map((node) =>
@@ -41,7 +42,7 @@ assert.deepEqual(normalizeTask(assigned.id, attributes), { ...assigned, ...attri
 assert.deepEqual(normalizeTask(assigned.id, { priority: "urgent", deadline: "2026-2-20" }), assigned);
 assert.deepEqual(normalizeTask(assigned.id, { deadline: "2026-02-30" }), assigned);
 assert.deepEqual(normalizeTask(assigned.id, { name: "未分类", ...attributes, done: true }),
-  { ...assigned, name: "零碎工作", taskType: "standing" });
+  { ...assigned, name: "零碎工作", taskType: "standing", systemRole: "misc" });
 for (const node of [directions[0], projects[0]]) {
   assert.deepEqual(normalizeTask(node.id, { name: "未分类" }), { ...node, name: "未分类" });
 }
@@ -58,13 +59,19 @@ assert.throws(() => normalizeV2({ ...result, nodes: result.nodes.filter((node) =
 assert.throws(() => normalizeV2({ ...result,
   records: [{ ...result.records[0], taskId: projects[0].id }],
 }), /格式异常/);
-const planned = normalizeV2({ ...result, plans: {
-  "2026-12-17": [assigned.id, assigned.id, "missing", projects[0].id, fixed.id],
+const planned = normalizeV2({ ...result, nodes: [...result.nodes, floating], plans: {
+  "2026-12-17": [floating.id, floating.id, misc.id, "missing", projects[0].id, fixed.id],
   "2026-02-30": [assigned.id],
   "2026-2-03": [assigned.id],
   "2026-12-18": [],
 } });
-assert.deepEqual(planned.plans, { "2026-12-17": [assigned.id], "2026-12-18": [] });
+assert.deepEqual(planned.plans, { "2026-12-17": [floating.id], "2026-12-18": [] });
+assert.deepEqual(normalizeV2(planned), planned);
+const oldVersion = { ...result, nodes: result.nodes.map(({ systemRole, ...node }) => node) };
+assert.deepEqual(normalizeV2(oldVersion), result);
+const named = { ...misc, id: "custom" };
+delete named.systemRole;
+assert.deepEqual(normalizeV2({ ...oldVersion, nodes: [...oldVersion.nodes, named] }).nodes.at(-1), named);
 for (const plans of [[], { "2026-12-17": "task" }, { "2026-12-17": [1] }]) {
   assert.throws(() => normalizeV2({ ...result, plans }), /格式异常/);
 }

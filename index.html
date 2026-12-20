@@ -50,11 +50,11 @@
           </button>
         </nav>
 
-        <div class="sync-box">
+        <div class="sync-box" title="表单内容需点击保存才会写入。勾选、拖动等操作直接保存。">
           <div class="sync-icon"><i data-lucide="cloud"></i></div>
           <div>
             <strong id="sync-status">正在检测保存方式</strong>
-            <p id="sync-detail">双击启动脚本后，会自动写入同目录 daily-data.json。</p>
+            <p id="sync-detail"></p>
           </div>
         </div>
       </aside>
@@ -176,7 +176,7 @@
                 </div>
                 <div id="timeline-list"></div>
               </div>
-              <div id="timeline-form-splitter" role="separator" aria-orientation="horizontal" aria-label="调整时间线与表单高度"></div>
+              <div id="timeline-form-splitter" role="separator" aria-orientation="horizontal" aria-label="调整时间线与表单高度" title="上下拖动，调整录入区高度"></div>
               <form class="entry-panel" id="entry-form">
                 <input type="hidden" name="recordId" />
                 <div class="panel-header"><h3 id="entry-title">新增时间片</h3></div>
@@ -197,13 +197,13 @@
 
                     <label class="field">
                       <span>开始时间</span>
-                      <input name="start" type="text" inputmode="numeric" placeholder="9:00 或 09:00" value="09:30" />
+                      <input name="start" type="text" inputmode="numeric" title="可简写为 930，表示 09:30" placeholder="9:00 或 09:00" value="09:30" />
                     </label>
 
                     <label class="field">
                       <span>结束时间</span>
-                      <input name="end" type="text" inputmode="numeric" placeholder="10:45 或 10:5" value="10:45" />
-                      <button id="entry-next-day" type="button" class="text-button" aria-pressed="false">翌日</button>
+                      <input name="end" type="text" inputmode="numeric" title="可简写为 1045，表示 10:45" placeholder="10:45 或 10:5" value="10:45" />
+                      <button id="entry-next-day" type="button" class="text-button" aria-pressed="false" title="选中后，结束时间按第二天计算">翌日</button>
                     </label>
                   </div>
 
@@ -224,7 +224,7 @@
                 </div>
               </form>
             </div>
-            <div id="timeline-splitter">
+            <div id="timeline-splitter" title="左右拖动，调整工作树宽度">
               <button type="button" id="timeline-tree-toggle" aria-controls="timeline-side-tree" aria-expanded="true" aria-label="收起工作树">›</button>
             </div>
             <aside id="timeline-side-tree" aria-label="工作树">
@@ -238,7 +238,7 @@
         <section class="view" id="stats-view" aria-label="统计分析">
           <div class="section-head">
             <div class="analysis-actions">
-              <div class="segmented" role="tablist" aria-label="统计范围">
+              <div class="segmented" role="tablist" aria-label="统计范围" title="日、周、月、季度以时间管理中选中的日期为准">
                 <button class="active" type="button" data-range="day">本日</button>
                 <button type="button" data-range="week">本周</button>
                 <button type="button" data-range="month">本月</button>
@@ -262,6 +262,7 @@
             </label>
           </div>
 
+          <p id="stats-empty" class="empty-state" hidden></p>
           <div class="stats-grid">
             <div class="stat-panel">
               <h4 id="stats-type-title">方向占比</h4>
@@ -309,7 +310,7 @@
         </div>
       </section>
     </div>
-    <button id="mini-ball" type="button" aria-label="距今日最后一个时间片结束的时长" hidden>--</button>
+    <button id="mini-ball" type="button" aria-label="距今日最后一个时间片结束的时长" title="距上次记录结束的时长。单击快速记录，双击返回主窗口，拖动移动，右键打开菜单" hidden>--</button>
     <section id="mini-panel" aria-label="快速录入" hidden>
       <header>
         <span id="mini-summary"></span>

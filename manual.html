@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'nonce-manual'; connect-src 'self'; style-src 'unsafe-inline'">
+  <title>用户手册</title>
+  <style>
+    body { margin: 0; color: #304961; font: 15px/1.8 system-ui, sans-serif; }
+    nav { position: sticky; top: 0; background: #f3f8fc; border-bottom: 1px solid #d4e4f2;
+          display: flex; justify-content: center; gap: 24px; padding: 12px; }
+    a { color: #1763bc; text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+    main { max-width: 680px; margin: auto; padding: 24px 32px 40px; }
+    h1, h2, h3, strong { color: #173451; }
+    h1 { font-size: 24px; margin: 0; }
+    h2 { font-size: 20px; scroll-margin-top: 68px; color: #087f76; margin: 24px 0 10px; }
+    h3 { font-size: 16px; margin: 18px 0 6px; }
+    p { margin: 6px 0 12px; }
+    ul { padding-left: 22px; }
+    table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+    th, td { padding: 8px; text-align: left; border-bottom: 1px solid #d4e4f2; }
+    th { background: #f3f8fc; }
+  </style>
+</head>
+<body>
+  <nav aria-label="目录"></nav>
+  <main>正在打开用户手册…</main>
+  <script type="module" nonce="manual">
+    const main = document.querySelector("main");
+    try {
+      const { marked } = await import("./node_modules/marked/lib/marked.esm.js");
+      const response = await fetch("./docs/用户手册.md");
+      if (!response.ok) throw new Error(response.statusText);
+      main.innerHTML = marked.parse(await response.text());
+      main.querySelectorAll("h2").forEach((heading, index) => {
+        heading.id = "section-" + index;
+        const link = document.createElement("a");
+        link.href = "#" + heading.id;
+        link.textContent = heading.textContent.split("、").at(-1);
+        document.querySelector("nav").append(link);
+      });
+    } catch (error) {
+      console.error(error);
+      main.textContent = "无法读取用户手册，请检查应用文件是否完整。";
+    }
+  </script>
+</body>
+</html>
