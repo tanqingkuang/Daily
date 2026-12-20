@@ -142,7 +142,7 @@ async function main() {
         { id: "review", kind: "direction", name: "需求沟通", parentId: null, order: 1, createdAt },
         { id: "tool", kind: "project", name: "每日工作记录工具 <script>bad()</script>", parentId: "dev", archived: true, order: 0, createdAt },
         { id: "meeting", kind: "project", name: "产品", parentId: "review", order: 0, createdAt },
-        { id: "work-smoke-001", kind: "task", name: "未分类", parentId: "tool", order: 0, createdAt },
+        { id: "work-smoke-001", kind: "task", name: "零碎工作", systemRole: "misc", taskType: "standing", parentId: "tool", order: 0, createdAt },
         { id: "work-smoke-002", kind: "task", name: "需求评审", parentId: "meeting", order: 0, createdAt },
         { id: "done", kind: "task", name: "已验收事项", parentId: "meeting", done: true, order: 1, createdAt },
       ],
@@ -781,7 +781,7 @@ async function main() {
         task("carry", null, 2),
         task("hidden-archived", "archived", 1),
         task("hidden-done", null, 3, { done: true }),
-        { id: "unsorted-legacy", kind: "task", name: "未分类", parentId: "first", order: 9, createdAt },
+        { id: "unsorted-legacy", kind: "task", name: "未分类", taskType: "standing", parentId: "first", order: 9, createdAt },
       ],
     }));
     await page.reload();
@@ -791,6 +791,7 @@ async function main() {
     await page.waitForFunction(() => state.plans[todayString()]?.includes("carry"));
     const planDate = await page.evaluate(() => todayString());
     assert.deepStrictEqual(readPlanData().plans[planDate], ["carry"]);
+    assert.equal(readPlanData().nodes.find(n => n.id === "unsorted-legacy").name, "未分类");
     await page.reload();
     await page.waitForFunction(() => !loading);
     assert.strictEqual(await reminder.isVisible(), false);

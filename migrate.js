@@ -53,22 +53,32 @@ function validateV2(value) {
   return value;
 }
 
+// 旧版允许编辑系统项，却会原样保留新版本的标记。只移除失效的标记，保留用户修改。
+function reconcileMiscRoles(value) {
+  if (value?.schemaVersion !== 2 || !Array.isArray(value.nodes)) return value;
+  const marked = new Set();
+  const nodes = value.nodes.map(node => {
+    if (node?.kind !== "task" || node.systemRole !== "misc") return node;
+    if (node.parentId !== null && node.name === MISC_TASK_NAME && node.taskType === "standing" &&
+        !node.done && !node.archived && !marked.has(node.parentId)) {
+      marked.add(node.parentId);
+      return node;
+    }
+    const { systemRole, ...ordinary } = node;
+    return ordinary;
+  });
+  return { ...value, nodes };
+}
+
 function normalizeV2(value, invalidBookings = []) {
-  const { nodes, records, plans } = validateV2(value);
-  const projectIds = new Set(nodes.filter((node) => node.kind === "project").map((node) => node.id));
+  const { nodes, records, plans } = validateV2(reconcileMiscRoles(value));
   const marked = new Set(nodes.filter(node => node.systemRole === "misc").map(node => node.parentId));
   const normalizedNodes = nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
-    if (node.kind === "task" && projectIds.has(node.parentId) && node.name === "未分类" &&
-        !nodes.some((other) => other.parentId === node.parentId && other.kind === "task" && other.name === MISC_TASK_NAME)) {
-      normalized.name = MISC_TASK_NAME;
-      normalized.taskType = "standing";
-      for (const key of ["booking", "originalBooking", "bookingId", "done", "completedAt"]) delete normalized[key];
-    }
-    // 沿用旧版「未分类」转换规则；不能仅凭「零碎工作」这个名称接管同名项。
-    if (node.kind === "task" && projectIds.has(node.parentId) && !marked.has(node.parentId) &&
-        (/^task-v1-\d+$/.test(node.id) || node.name === "未分类") && normalized.name === MISC_TASK_NAME &&
-        normalized.taskType === "standing" && !normalized.archived && !normalized.done) {
+    // 仅识别 v1 迁移生成的默认项，用户也可以取名「未分类」。
+    if (node.kind === "task" && node.parentId !== null && !marked.has(node.parentId) &&
+        /^task-v1-\d+$/.test(node.id) && node.name === MISC_TASK_NAME &&
+        node.taskType === "standing" && !node.archived && !node.done) {
       normalized.systemRole = "misc";
       marked.add(node.parentId);
     }

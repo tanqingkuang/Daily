@@ -1821,14 +1821,15 @@ function bindTreeEditing(map, editTask) {
 }
 
 async function deleteTreeNode(node) {
-  const id = node.id;
-  if (state.nodes.some((entry) => entry.parentId === id) ||
-      state.records.some((record) => record.taskId === id)) {
+  const children = state.nodes.filter(entry => entry.parentId === node.id);
+  const ids = new Set([node.id, ...children.map(child => child.id)]);
+  if (children.some(child => !work.isMiscTask(child)) ||
+      state.records.some(record => ids.has(record.taskId))) {
     await showMessage("此节点还有子节点或时间片，无法删除。");
     return;
   }
   if (await showMessage("确认删除这个节点？", true)) {
-    await saveNodes(state.nodes.filter((entry) => entry !== node));
+    await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)));
   }
 }
 

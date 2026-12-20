@@ -39,9 +39,15 @@ const DailyReports = (() => {
     return { range, total, byRecord, groups: byMinutes(groupRecords(rows, byRecord)) };
   }
 
-  function markdown({ range, total, groups }) {
+  function markdown({ range, total, groups, byRecord }) {
     const lines = ["# 工作统计汇报", "", `统计范围：${range.start} 至 ${range.end}`,
       `总计：${formatReportDuration(total)}`, ""];
+    for (const [record, minutes] of byRecord) {
+      if (minutes < recordMinutes(record)) {
+        lines.push("> 汇总按重叠时段分摊工时，明细显示每条时间片的原始时长。", "");
+        break;
+      }
+    }
     for (const direction of groups) {
       const percent = total ? direction.minutes / total * 100 : 0;
       lines.push(`## ${direction.name}——${formatReportDuration(direction.minutes)}：${percent.toFixed(1)}%`, "");

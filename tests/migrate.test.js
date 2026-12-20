@@ -42,7 +42,7 @@ assert.deepEqual(normalizeTask(assigned.id, attributes), { ...assigned, ...attri
 assert.deepEqual(normalizeTask(assigned.id, { priority: "urgent", deadline: "2026-2-20" }), assigned);
 assert.deepEqual(normalizeTask(assigned.id, { deadline: "2026-02-30" }), assigned);
 assert.deepEqual(normalizeTask(assigned.id, { name: "未分类", ...attributes, done: true }),
-  { ...assigned, name: "零碎工作", taskType: "standing", systemRole: "misc" });
+  { ...assigned, name: "未分类", ...attributes, done: true });
 for (const node of [directions[0], projects[0]]) {
   assert.deepEqual(normalizeTask(node.id, { name: "未分类" }), { ...node, name: "未分类" });
 }
@@ -77,6 +77,20 @@ for (const plans of [[], { "2026-12-17": "task" }, { "2026-12-17": [1] }]) {
 }
 const invalidBookings = [];
 const booking = { date: "2026-12-19", start: "09:00", end: "10:00" };
+const schedule = { taskType: "schedule", booking, bookingId: "test", originalBooking: booking };
+for (const changes of [{ archived: true }, { parentId: null }, { name: "例会" }, schedule,
+  { taskType: "todo", done: true, ...attributes }]) {
+  const updated = { ...misc, ...changes };
+  const input = { ...result, nodes: result.nodes.map(node => node.id === misc.id ? updated : node) };
+  const restored = normalizeV2(input);
+  const { systemRole, ...expected } = updated;
+  assert.deepEqual(restored.nodes.find(node => node.id === misc.id), expected);
+  assert.deepEqual(restored.records, result.records);
+  assert.deepEqual(normalizeV2(restored), restored);
+}
+const custom = { ...assigned, ...schedule, id: "custom", name: "未分类" };
+const isolated = { ...result, records: [], nodes: result.nodes.filter(n => n.id !== misc.id).concat(custom) };
+assert.deepEqual(normalizeV2(isolated).nodes.at(-1), custom);
 const schedules = [booking, { ...booking, end: "09:00" }, { ...booking, date: "2026-02-30" },
   { ...booking, start: "9:00" }, { date: booking.date, start: booking.start }, undefined]
   .map((value, index) => ({ ...assigned, id: `schedule-${index}`, name: `日程 ${index}`,

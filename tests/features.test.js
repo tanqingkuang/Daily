@@ -175,6 +175,7 @@ const parallel = {
 test("两个方向下的同名项目独立汇总，明细保留原始时长", () => {
   const report = scenario(parallel).report();
   assert.match(report, /总计：1\.5h/);
+  assert.match(report, /汇总.*分摊.*明细.*原始时长/);
   assert.equal(report.match(/### 内部——45m/g)?.length, 2);
   assert.match(report, /开发——45m：50\.0%/);
   assert.match(report, /管理——45m：50\.0%/);

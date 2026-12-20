@@ -142,6 +142,27 @@ test("项目归档保留今日完成和工时，取消归档不改变完成状�
   }
 });
 
+test("只剩系统零碎工作的项目：有记录时禁止删除，无记录时可连同系统项一起删除", async () => {
+  for (const used of [true, false]) {
+    const nodes = data.nodes.map(n => n.id !== "alpha" ? n :
+      { ...n, name: "零碎工作", taskType: "standing", systemRole: "misc" });
+    const records = used ? [{ ...data.records[0], taskId: "alpha" }] : [];
+    await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, nodes, records });
+    await page.reload();
+    await page.click('.nav-item[data-view="work-items"]');
+    await page.click('#work-map [data-node="p"]', { button: "right" });
+    await page.locator("#tree-menu").getByText("删除").click();
+    const dialog = page.locator("#message-dialog");
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), used ? /无法删除/ : /确认删除/);
+    await dialog.locator('[value="ok"]').click();
+    if (!used) await page.waitForSelector('#work-map [data-node="p"]', { state: "detached" });
+    const saved = JSON.parse(fs.readFileSync(file));
+    assert.deepEqual(saved.records, records);
+    assert.deepEqual(saved.nodes.map(n => n.id), nodes.filter(n => used || !["p", "alpha"].includes(n.id)).map(n => n.id));
+  }
+});
+
 test("首次录入引导与统计空白提示随数据切换，搜索无结果有反馈", async () => {
   await page.fill("#timeline-tree-search", "无匹配结果");
   await page.getByText(/没有匹配的工作项/).waitFor();
