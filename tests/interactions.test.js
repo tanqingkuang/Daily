@@ -11,7 +11,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "daily-interactions-"));
 const file = path.join(dir, "fixture.json");
 const today = todayString();
 const data = {
-  schemaVersion: 2, plans: { [today]: [] },
+  schemaVersion: 3, plans: { [today]: [] },
   nodes: [TEMP_TASK, ...[
     ["direction", "d", null], ["project", "p", "d"], ["task", "alpha", "p"], ["task", "beta", null],
   ].map(([kind, id, parentId]) => ({ kind, id, parentId, name: id, order: 1, createdAt: new Date().toISOString() }))],
@@ -219,4 +219,93 @@ test("工作树右键合并未整理工作项并保存时间片归属", async ()
   assert.equal(record.taskId, "alpha");
   assert.match(record.note, /beta/);
   assert.ok(!saved.nodes.some(node => node.id === "beta"));
+});
+
+test("项目行悬停显示新建按钮，直接新建的工作项归属该项目", async () => {
+  await page.click('.nav-item[data-view="work-items"]');
+  const row = page.locator('#work-map [data-node="p"]');
+  await row.hover();
+  const subproject = row.getByRole("button", { name: "新建子项目" });
+  const task = row.getByRole("button", { name: "新建工作项" });
+  assert.equal(await subproject.textContent(), "+子项目");
+  assert.equal(await task.textContent(), "+工作项");
+  assert.ok(await subproject.isVisible());
+  assert.ok(await task.isVisible());
+  await task.click();
+  const dialog = page.locator("#task-dialog");
+  await dialog.getByRole("textbox", { name: "名称" }).fill("新建的工作项");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForFunction(() => state.nodes.some(node =>
+    node.name === "新建的工作项" && node.kind === "task" && node.parentId === "p"));
+});
+
+test("项目右键可添加系统零碎工作，已有时隐藏入口", async () => {
+  await page.click('.nav-item[data-view="work-items"]');
+  const row = page.locator('#work-map [data-node="p"]');
+  const addMisc = page.locator("#tree-menu").getByRole("button", { name: "添加零碎工作" });
+  await row.click({ button: "right" });
+  await addMisc.click();
+  await page.waitForFunction(() => state.nodes.some(node =>
+    node.kind === "task" && node.parentId === "p" && node.systemRole === "misc"));
+  await row.click({ button: "right" });
+  assert.equal(await addMisc.count(), 0);
+});
+
+test("工作项右键移回未整理后保留时间片归属", async () => {
+  await page.click('.nav-item[data-view="work-items"]');
+  const task = page.locator('#work-map [data-node="beta"]');
+  const row = page.locator('#work-map [data-node="p"]');
+  await task.dragTo(row);
+  await page.waitForFunction(() => state.nodes.find(node => node.id === "beta").parentId === "p");
+  const toggle = row.locator(".tree-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  await task.click({ button: "right" });
+  await page.locator("#tree-menu").getByRole("button", { name: "移回未整理" }).click();
+  await page.waitForFunction(() => state.nodes.find(node => node.id === "beta").parentId === null);
+  const saved = JSON.parse(fs.readFileSync(file));
+  assert.equal(saved.nodes.find(node => node.id === "beta").parentId, null);
+  assert.equal(saved.records.find(record => record.id === "r").taskId, "beta");
+});
+
+test("项目拖入另一个项目后可搜索录入，统计聚合子项目工时", async () => {
+  const nodes = [...data.nodes, { ...data.nodes[2], id: "child", name: "子项目" }];
+  await page.evaluate(nodes => window.dailyWorkStorage.saveState({ nodes }), nodes);
+  await page.reload();
+  await page.waitForSelector(".app-shell:not([inert])");
+  await page.click('.nav-item[data-view="work-items"]');
+  const child = page.locator('#work-map [data-node="child"]');
+  await child.dragTo(page.locator('#work-map [data-node="p"]'));
+  await page.waitForFunction(() => state.nodes.find(node => node.id === "child").parentId === "p");
+  await page.click('.nav-item[data-view="timeline"]');
+  const picker = page.locator("#entry-picker").getByRole("combobox", { name: "搜索项目或工作项" });
+  await picker.fill("子项目");
+  assert.equal(await page.locator('#entry-picker [role="option"] mark').textContent(), "子项目");
+  await picker.press("ArrowDown");
+  await picker.press("Enter");
+  await page.fill('#entry-form [name="start"]', "10:00");
+  await page.fill('#entry-form [name="end"]', "11:00");
+  await page.fill('#entry-form [name="content"]', "子项目工时");
+  await page.click('#entry-form [type="submit"]');
+  await page.locator('.calendar-project[data-project="p"]').getByText(/子项目工时/).waitFor();
+  await page.click('.nav-item[data-view="stats"]');
+  const parent = page.locator("#stats-work-table tr").filter({
+    has: page.getByRole("checkbox", { name: "p", exact: true }),
+  });
+  assert.equal(await parent.locator("td").nth(1).textContent(), "1.0h");
+  const nested = page.getByRole("checkbox", { name: "子项目", exact: true });
+  await nested.uncheck();
+  assert.equal(await parent.locator("td").nth(1).textContent(), "0m");
+});
+
+test("项目下的工作项拖到未整理列空白处即移回未整理", async () => {
+  await page.click('.nav-item[data-view="work-items"]');
+  const task = page.locator('#work-map [data-node="beta"]');
+  await task.dragTo(page.locator('#work-map [data-node="p"]'));
+  await page.waitForFunction(() => state.nodes.find(node => node.id === "beta").parentId === "p");
+  const toggle = page.locator('#work-map [data-node="p"] .tree-toggle');
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  const column = page.locator("#work-map .tree-floating-column");
+  const box = await column.boundingBox();
+  await task.dragTo(column, { targetPosition: { x: box.width / 2, y: box.height - 10 } });
+  await page.waitForFunction(() => state.nodes.find(node => node.id === "beta").parentId === null);
 });

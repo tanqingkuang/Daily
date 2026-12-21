@@ -11,10 +11,10 @@ function validDate(value) {
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
 }
 
-function validateV2(value) {
-  if (value?.schemaVersion > 2) throw new Error("数据文件来自更新的版本");
+function validateV3(value) {
+  if (value?.schemaVersion > 3) throw new Error("数据文件来自更新的版本");
   const fail = () => { throw new Error("时间片数据格式异常"); };
-  if (value?.schemaVersion !== 2 || !Array.isArray(value.nodes) ||
+  if (value?.schemaVersion !== 3 || !Array.isArray(value.nodes) ||
       !Array.isArray(value.records) || !value.plans || typeof value.plans !== "object" ||
       Array.isArray(value.plans)) fail();
   const byId = new Map();
@@ -38,9 +38,15 @@ function validateV2(value) {
     if (node.taskType !== undefined && !["todo", "standing", "schedule"].includes(node.taskType)) fail();
     if ((node.fixed && node !== temp) || !(
       (node.kind === "direction" && node.parentId === null) ||
-      (node.kind === "project" && parent?.kind === "direction") ||
+      (node.kind === "project" && ["direction", "project"].includes(parent?.kind)) ||
       (node.kind === "task" && (node.parentId === null || parent?.kind === "project"))
     )) fail();
+  }
+  for (const node of value.nodes) {
+    let depth = 0;
+    for (let ancestor = node; ancestor?.kind === "project"; ancestor = byId.get(ancestor.parentId)) {
+      if (++depth > 4) fail();
+    }
   }
   for (const record of value.records) {
     if (byId.get(record?.taskId)?.kind !== "task" ||
@@ -55,7 +61,7 @@ function validateV2(value) {
 
 // 旧版允许编辑系统项，却会原样保留新版本的标记。只移除失效的标记，保留用户修改。
 function reconcileMiscRoles(value) {
-  if (value?.schemaVersion !== 2 || !Array.isArray(value.nodes)) return value;
+  if (value?.schemaVersion !== 3 || !Array.isArray(value.nodes)) return value;
   const marked = new Set();
   const nodes = value.nodes.map(node => {
     if (node?.kind !== "task" || node.systemRole !== "misc") return node;
@@ -70,19 +76,24 @@ function reconcileMiscRoles(value) {
   return { ...value, nodes };
 }
 
-function normalizeV2(value, invalidBookings = []) {
-  const { nodes, records, plans } = validateV2(reconcileMiscRoles(value));
+// 兼容 V1.1.6 直接记到项目时按名称创建的「零碎工作」。
+function inferMiscRoles(value) {
+  const { nodes } = value;
   const byId = new Map(nodes.map(node => [node.id, node]));
   const marked = new Set(nodes.filter(node => node.systemRole === "misc").map(node => node.parentId));
+  return { ...value, nodes: nodes.map(node => {
+    if (node.kind !== "task" || node.systemRole != null || byId.get(node.parentId)?.kind !== "project" ||
+        marked.has(node.parentId) || node.name !== MISC_TASK_NAME ||
+        node.taskType !== "standing" || node.archived || node.done || node.booking != null) return node;
+    marked.add(node.parentId);
+    return { ...node, systemRole: "misc" };
+  }) };
+}
+
+function normalizeV3(value, invalidBookings = []) {
+  const { nodes, records, plans } = validateV3(reconcileMiscRoles(value));
   const normalizedNodes = nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
-    // 兼容 V1.1.6 直接记到项目时按名称创建的「零碎工作」。
-    if (node.kind === "task" && byId.get(node.parentId)?.kind === "project" &&
-        !marked.has(node.parentId) && node.name === MISC_TASK_NAME &&
-        node.taskType === "standing" && !node.archived && !node.done && node.booking == null) {
-      normalized.systemRole = "misc";
-      marked.add(node.parentId);
-    }
     if (normalized.taskType === "schedule") {
       const { date, start, end } = node.booking ?? {};
       const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -103,11 +114,11 @@ function normalizeV2(value, invalidBookings = []) {
   const normalizedPlans = Object.fromEntries(Object.entries(plans)
     .filter(([date]) => validDate(date))
     .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
-  return { schemaVersion: 2, nodes: normalizedNodes, records: records.map(({ endNextDay, ...record }) =>
+  return { schemaVersion: 3, nodes: normalizedNodes, records: records.map(({ endNextDay, ...record }) =>
     endNextDay === true ? { ...record, endNextDay } : record), plans: normalizedPlans };
 }
 
-function migrateV1ToV2(v1) {
+function migrateV1ToV3(v1) {
   if (!Array.isArray(v1?.workTypes) || !Array.isArray(v1.workItems) || !Array.isArray(v1.records) ||
       v1.workTypes.some((name) => typeof name !== "string")) throw new Error("旧版数据格式异常");
   const nodes = [];
@@ -128,12 +139,17 @@ function migrateV1ToV2(v1) {
     const projectId = add("project", parentId, item.name, {
       description: item.description, archived: item.archived,
     });
-    tasks.set(item.id, add("task", projectId, MISC_TASK_NAME, { taskType: "standing", systemRole: "misc" }));
+    tasks.set(item.id, add("task", projectId, MISC_TASK_NAME, { taskType: "standing" }));
   }
   const records = v1.records.map(({ id, date, start, end, workItemId, content, note = "" }) =>
     ({ id, date, start, end, taskId: (workItemId ? tasks.get(workItemId) : undefined) ?? TEMP_TASK.id, content, note }));
   nodes.push({ ...TEMP_TASK, order: nodes.length });
-  return normalizeV2({ schemaVersion: 2, nodes, records, plans: {} });
+  return normalizeV3(inferMiscRoles({ schemaVersion: 3, nodes, records, plans: {} }));
 }
 
-module.exports = { TEMP_TASK, migrateV1ToV2, normalizeV2, validateV2 };
+function migrateV2ToV3(value) {
+  const upgraded = { ...value, schemaVersion: 3 };
+  return inferMiscRoles(validateV3(reconcileMiscRoles(upgraded)));
+}
+
+module.exports = { TEMP_TASK, migrateV1ToV3, normalizeV3, validateV3, migrateV2ToV3 };

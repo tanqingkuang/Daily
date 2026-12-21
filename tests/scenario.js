@@ -51,7 +51,6 @@ function scenario({ records = [], nodes = [], plans = {}, date = "2024-12-31", r
     time: time.normalizeTime,
     choices(editId) {
       return tasks.taskPickerGroups(editId)
-        .flatMap(direction => direction.options)
         .flatMap(project => project.options.map(task => task.name));
     },
   };

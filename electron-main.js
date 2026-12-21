@@ -5,8 +5,8 @@ const path = require("path");
 const { randomUUID } = require("crypto");
 const { setTimeout: delay } = require("timers/promises");
 
-const { TEMP_TASK, migrateV1ToV2, normalizeV2 } = require("./migrate");
-const EMPTY_STATE = { schemaVersion: 2, nodes: [TEMP_TASK], records: [], plans: {} };
+const { TEMP_TASK, migrateV1ToV3, migrateV2ToV3, normalizeV3 } = require("./migrate");
+const EMPTY_STATE = { schemaVersion: 3, nodes: [TEMP_TASK], records: [], plans: {} };
 
 function getDataDirectory() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) {
@@ -53,8 +53,8 @@ async function replaceDataFile(tempFile, dataFile) {
   }
 }
 
-async function writeState(nextState, onReplace) {
-  const normalized = normalizeV2(nextState);
+async function writeState(nextState, onReplace, preserve = false) {
+  const normalized = preserve ? nextState : normalizeV3(nextState);
   const dataFile = getDataFile();
   const tempFile = `${dataFile}.${randomUUID()}.tmp`;
   let pending;
@@ -95,14 +95,15 @@ async function readState() {
   const parsed = JSON.parse(content.toString("utf8").replace(/^\uFEFF/, ""));
   if (parsed?.schemaVersion === 1 || (parsed?.schemaVersion === undefined &&
       ["workTypes", "workItems", "records"].every((key) => Array.isArray(parsed?.[key])))) {
-    const upgraded = migrateV1ToV2(parsed);
+    const upgraded = migrateV1ToV3(parsed);
     return {
-      migration: [parsed.workTypes.length, parsed.workItems.length, parsed.records.length],
+      migration: 1,
       content, upgraded,
     };
   }
+  if (parsed?.schemaVersion === 2) return { migration: 2, content, upgraded: migrateV2ToV3(parsed) };
   const invalidBookings = [];
-  const normalized = normalizeV2(parsed, invalidBookings);
+  const normalized = normalizeV3(parsed, invalidBookings);
   return invalidBookings.length ? { ...normalized, invalidBookings } : normalized;
 }
 
@@ -381,7 +382,7 @@ ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
   const now = new Date();
   const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate(), "-", now.getHours(),
     now.getMinutes(), now.getSeconds()].map((part) => String(part).padStart(part === "-" ? 1 : 2, "0")).join("");
-  const backup = path.join(path.dirname(getDataFile()), `daily-data.v1-backup-${stamp}.json`);
+  const backup = path.join(path.dirname(getDataFile()), `daily-data.v${loaded.migration}-backup-${stamp}.json`);
   const handle = await fs.open(backup, "wx");
   try {
     try {
@@ -398,11 +399,13 @@ ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
     if (!(await fs.readFile(getDataFile())).equals(loaded.content)) {
       throw new Error("备份后原文件已变化，请重新读取后确认");
     }
-  });
+  }, loaded.migration === 2);
   approvedSource = undefined;
   fullStateReady = true;
   miniWindow?.webContents.send("window:refresh");
-  return loaded.upgraded;
+  const invalidBookings = [];
+  const normalized = normalizeV3(loaded.upgraded, invalidBookings);
+  return invalidBookings.length ? { ...normalized, invalidBookings } : normalized;
 }));
 ipcMain.handle("state:cancel-migration", (event) => {
   if (event.sender === fullWindow?.webContents && approvedSource) app.quit();

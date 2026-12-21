@@ -138,7 +138,7 @@ async function main() {
     assert.deepStrictEqual(allocations, [[180, 30, 52.5, 37.5, 60], [90, 30, 60], [30, 10, 10, 10]]);
     const createdAt = TEMP_TASK.createdAt;
     const fixture = {
-      schemaVersion: 2, plans: { [today]: [] },
+      schemaVersion: 3, plans: { [today]: [] },
       nodes: [
         TEMP_TASK,
         { id: "dev", kind: "direction", name: "开发实现", parentId: null, order: 2, createdAt },
@@ -201,7 +201,7 @@ async function main() {
     await search.fill("");
     assert.strictEqual(await treeTask(page, "work-smoke-001").count(), 0);
     await selectTreeTask(page, "task-temp");
-    assert.strictEqual(await page.textContent("#entry-task-path"), "零碎工作");
+    assert.strictEqual(await page.textContent("#entry-task-path"), "未整理 / 零碎工作");
     assert.strictEqual(await entry(page, "taskId").inputValue(), "task-temp");
 
     await switchView(page, "work-items");
@@ -219,7 +219,7 @@ async function main() {
     assert.strictEqual(await page.textContent("#entry-title"), "编辑时间片");
     assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "work-smoke-001");
     assert.strictEqual(await page.textContent("#entry-task-path"),
-      "开发实现/每日工作记录工具 <script>bad()</script>/零碎工作（已归档）");
+      "开发实现 / 每日工作记录工具 <script>bad()</script> / 零碎工作（已归档）");
     assert.strictEqual(await page.locator("#timeline-list .calendar-editing").getAttribute("data-record-id"), "record-smoke-001");
     assert(await page.locator("#entry-delete").isEnabled());
     const originalContent = await entry(page, "content").inputValue();
@@ -416,7 +416,7 @@ async function main() {
     assert.strictEqual(await page.locator('[data-node="work-smoke-002"]').count(), 0);
     assert.strictEqual(await page.locator('[data-floating] .tree-toggle').getAttribute("aria-expanded"), "true");
     assert.strictEqual(await page.locator('.tree-row button:not(.tree-toggle):not(.tree-add), .tree-row a').count(), 0);
-    assert.strictEqual(await page.locator('.tree-row[data-node="meeting"] .tree-add').isVisible(), false);
+    for (const add of await page.locator('.tree-row[data-node="meeting"] .tree-add').all()) assert.strictEqual(await add.isVisible(), false);
     await page.locator(".tree-archive summary").click();
     const toolRow = page.locator('[data-node="tool"]');
     await treeAction(toolRow, "取消归档");
@@ -454,7 +454,7 @@ async function main() {
     assert.strictEqual(await treeTask(page, "work-smoke-002").count(), 0);
     await page.locator('[data-project="meeting"] [data-action="edit-record"]').click();
     assert.strictEqual(await page.inputValue('#entry-form [name="taskId"]'), "work-smoke-002");
-    assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通/产品/需求评审（已完成）");
+    assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通 / 产品 / 需求评审（已完成）");
     await page.keyboard.press("Escape");
     await switchView(page, "work-items");
     await toggleTodo("work-smoke-002", false);
@@ -621,16 +621,12 @@ async function main() {
       await row.locator(".tree-name").waitFor();
     }
     await projectRow.hover();
-    await projectRow.locator('[data-action="tree-plus"]').click();
-    const plusInput = page.locator(".tree-name-input");
-    await plusInput.waitFor();
-    assert.strictEqual(await plusInput.inputValue(), "新工作项");
-    await plusInput.fill("加号新建项");
-    await plusInput.press("Enter");
+    await projectRow.getByRole("button", { name: "新建工作项" }).click();
+    await taskName.fill("加号新建项");
+    await saveTask.click();
     await page.waitForFunction((parent) => state.nodes.some((node) =>
       node.parentId === parent && node.kind === "task" && node.name === "加号新建项"), projectId);
     assert.strictEqual(await page.evaluate((parent) => nodeChildren("task", parent)[0].name, projectId), "加号新建项");
-    assert.strictEqual(await page.locator('.tree-row[data-node] [data-action="tree-plus"]').filter({ visible: true }).count() <= 1, true);
     await renamed.dragTo(page.locator("[data-floating]"));
     await page.waitForFunction((id) => state.nodes.find((node) => node.id === id).parentId === null, taskId);
     // 「未整理」置顶，并以角标提示待整理数量。
@@ -769,7 +765,7 @@ async function main() {
       ({ id, kind: "task", name: id, parentId, order, createdAt, ...fields });
     const readPlanData = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));
     fs.writeFileSync(testDataFile, JSON.stringify({
-      schemaVersion: 2, records: [], plans: { "2000-01-01": ["carry"] },
+      schemaVersion: 3, records: [], plans: { "2000-01-01": ["carry"] },
       nodes: [
         TEMP_TASK,
         { id: "dir", kind: "direction", name: "方向", parentId: null, order: 0, createdAt },
@@ -825,7 +821,7 @@ async function main() {
     await switchView(page, "timeline");
     const planChips = page.locator("#entry-plan-chips .plan-chip");
     assert.deepStrictEqual(await planChips.evaluateAll((items) => items.map((item) => item.dataset.taskId)), ["task-temp", "carry", "high-early"]);
-    assert.deepStrictEqual(await planChips.allTextContents(), ["零碎工作", "carry", "方向/后/high-early"]);
+    assert.deepStrictEqual(await planChips.allTextContents(), ["未整理 / 零碎工作", "未整理 / carry", "方向 / 后 / high-early"]);
     await planChips.filter({ hasText: "high-early" }).click();
     assert.strictEqual(await entry(page, "taskId").inputValue(), "high-early");
     await switchView(page, "plan");
@@ -846,25 +842,25 @@ async function main() {
     const rightInput = page.getByRole("textbox", { name: "新建并加入今日规划" });
     await rightInput.fill("新建规划项");
     await rightInput.press("Enter");
-    await list.getByText("新建规划项", { exact: true }).waitFor();
+    await list.getByText("未整理 / 新建规划项", { exact: true }).waitFor();
     const created = readPlanData().nodes.find((node) => node.name === "新建规划项");
     assert.strictEqual(created.parentId, null);
     assert.deepStrictEqual(readPlanData().plans[planDate], ["carry", "high-early", created.id]);
     // 回归：设置对话框曾放在隐藏的工作树页里，在今日规划双击会打开看不见的模态框，整个界面卡死。
-    await list.getByText("新建规划项", { exact: true }).dblclick();
+    await list.getByText("未整理 / 新建规划项", { exact: true }).dblclick();
     await page.locator("#task-dialog").waitFor({ state: "visible" });
     await page.click("#cancel-task-edit");
     await page.locator("#task-dialog").waitFor({ state: "hidden" });
     const leftInput = page.getByRole("textbox", { name: "新建 TODO" });
     await leftInput.fill("新建浮动项");
     await leftInput.press("Enter");
-    await pool.getByText("新建浮动项", { exact: true }).waitFor();
+    await pool.getByText("未整理 / 新建浮动项", { exact: true }).waitFor();
     const floating = readPlanData().nodes.find((node) => node.name === "新建浮动项");
     assert.strictEqual(floating.parentId, null);
     assert(floating.order < created.order);
     assert(!readPlanData().plans[planDate].includes(floating.id));
 
-    await list.locator(high).getByRole("checkbox").check();
+    await list.locator(high).getByRole("checkbox").click();
     const completedPlan = list.locator("details").filter({ hasText: "今日完成（1）" });
     await completedPlan.locator("summary").waitFor();
     assert.strictEqual(await completedPlan.getAttribute("open"), null);
@@ -1007,7 +1003,7 @@ async function main() {
     assert.strictEqual(miscTasks().length, 0);
     for (const [content, start, end] of [["零碎记录一", "11:00", "11:15"], ["零碎记录二", "11:15", "11:30"]]) {
       await project.locator("span").first().dblclick();
-      assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通/产品/零碎工作");
+      assert.strictEqual(await page.textContent("#entry-task-path"), "需求沟通 / 产品 / 零碎工作");
       await entry(page, "start").fill(start);
       await entry(page, "end").fill(end);
       await entry(page, "content").fill(content);
@@ -1035,7 +1031,7 @@ async function main() {
       { id: crossDate.id, miscId });
     assert.strictEqual(readDragRecords().find((record) => record.id === crossDate.id).taskId, miscId);
     await switchView(page, "plan");
-    assert.strictEqual(await page.locator("#plan-pool").getByText("零碎工作", { exact: true }).count(), 0);
+    assert.strictEqual(await page.locator("#plan-pool").locator('[data-node="task-temp"]').count(), 0);
     assert.strictEqual(await page.locator(`#plan-list [data-node="${miscId}"]`).count(), 0);
 
     await switchView(page, "work-items");
@@ -1283,7 +1279,7 @@ async function main() {
   for (const [autostart, accept] of [[true, true], [true, false], [false, true]]) {
     fs.writeFileSync(windowStateFile, savedWindowState);
     fs.writeFileSync(testDataFile, JSON.stringify({
-      schemaVersion: 2, records: [], plans: { "2000-01-01": ["carry"] },
+      schemaVersion: 3, records: [], plans: { "2000-01-01": ["carry"] },
       nodes: [TEMP_TASK, { ...TEMP_TASK, id: "carry", name: "待继承", fixed: false }],
     }));
     const instance = await electron.launch({
@@ -1348,7 +1344,7 @@ async function main() {
       const window = await instance.firstWindow();
       const dialog = window.locator("#message-dialog");
       await dialog.waitFor({ state: "visible" });
-      assert((await dialog.textContent()).includes("1 个类型、1 个关联工作、1 条记录"));
+      assert((await dialog.textContent()).includes("支持多级项目"));
       assert.deepStrictEqual(fs.readFileSync(testDataFile), oldData);
       if (confirm) {
         await dialog.locator('[value="ok"]').click();
@@ -1356,7 +1352,7 @@ async function main() {
         assert.strictEqual(backups().length, 1);
         assert.deepStrictEqual(fs.readFileSync(path.join(portableDataDir, backups()[0])), oldData);
         const migrated = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
-        assert.strictEqual(migrated.schemaVersion, 2);
+        assert.strictEqual(migrated.schemaVersion, 3);
         assert.strictEqual(migrated.records.length, 1);
       } else {
         await dialog.locator('[value="cancel"]').click();
@@ -1371,6 +1367,24 @@ async function main() {
       if (!exited) await instance.close();
     }
   }
+  const v2 = { ...JSON.parse(fs.readFileSync(testDataFile, "utf8")), schemaVersion: 2 };
+  const oldV2 = Buffer.from(JSON.stringify(v2, null, 2) + "\r\n");
+  fs.writeFileSync(testDataFile, oldV2);
+  const upgrade = await electron.launch(launchOptions);
+  try {
+    const window = await upgrade.firstWindow();
+    const dialog = window.locator("#message-dialog");
+    await dialog.getByText(/daily-data\.v2-backup/).waitFor();
+    assert.deepStrictEqual(fs.readFileSync(testDataFile), oldV2);
+    await dialog.locator('[value="ok"]').click();
+    await window.waitForSelector(".app-shell:not([inert])");
+    const backup = fs.readdirSync(portableDataDir).find(name => /^daily-data\.v2-backup-/.test(name));
+    assert.deepStrictEqual(fs.readFileSync(path.join(portableDataDir, backup)), oldV2);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")), { ...v2, schemaVersion: 3 });
+  } finally {
+    await upgrade.close();
+  }
+
 }
 
 main()

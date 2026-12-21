@@ -50,6 +50,15 @@ test("本地服务拒绝写入时保留原状态，重试提交完整数据", as
 });
 
 test("读取到更新版数据时明确拒绝，不回退到空白文件", async () => {
-  const store = create({ dailyWorkStorage: { loadState: async () => ({ schemaVersion: 3 }) } });
+  const store = create({ dailyWorkStorage: { loadState: async () => ({ schemaVersion: 4 }) } });
   await assert.rejects(store.load(), /更新的版本/);
+});
+
+test("浏览器提示在桌面应用中升级 v1 和 v2 数据", async () => {
+  for (const schemaVersion of [1, 2]) {
+    const store = create({ location: { protocol: "file:" }, localStorage: {
+      getItem: () => JSON.stringify({ ...seedState, schemaVersion }),
+    } });
+    await assert.rejects(store.load(), /请在桌面应用中升级旧版数据/);
+  }
 });

@@ -1,12 +1,12 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { scenario } = require("./scenario");
-const { create } = require("../core/work");
+const { create, shortPath } = require("../core/work");
 
 const day = "2024-12-31";
 const next = "2025-01-01";
 
-test("合并工作项转移时间片和预约归属，并更新各日计划", () => {
+test("合并工作项转移时间片、清除预约标记，并更新各日计划", () => {
   const source = { kind: "task", id: "source", name: "原工作项", done: true };
   const target = { kind: "task", id: "target" };
   const state = {
@@ -31,9 +31,24 @@ test("合并工作项转移时间片和预约归属，并更新各日计划", ()
   assert.deepEqual(state.plans[next], ["source"]);
   const schedule = { ...target, taskType: "schedule", bookingId: "new" };
   const result = create({ ...state, nodes: [source, schedule] }).mergeTask(source, schedule).changes;
-  assert.equal(result.records[0].bookingId, "new");
+  assert.equal("bookingId" in result.records[0], false);
+  assert.equal("bookingId" in result.records[1], false);
   assert.equal(result.records[0].taskType, "schedule");
   assert.deepEqual(result.plans, { [day]: ["target"], [next]: [] });
+});
+
+test("合并到日程后，完成日程仍会补记预约时间片", () => {
+  const source = { kind: "task", id: "source", name: "原工作项" };
+  const booking = { date: day, start: "09:00", end: "10:00" };
+  const target = { kind: "task", id: "target", name: "目标日程", taskType: "schedule", booking, bookingId: "new" };
+  const state = { nodes: [source, target], records: [{ taskId: source.id, bookingId: "old" }], plans: {} };
+  const { changes } = create(state).mergeTask(source, target);
+  const completed = create(changes).completion(target, true);
+  assert.equal(completed.records.length, 2);
+  const { id, ...record } = completed.records.at(-1);
+  assert.ok(id);
+  assert.deepEqual(record, { ...booking, taskId: target.id, taskType: "schedule",
+    bookingId: target.bookingId, content: target.name, note: "" });
 });
 
 test("合并拒绝系统源、自身、已完成及已归档目标，允许系统目标", () => {
@@ -112,7 +127,7 @@ const nodes = [
   { id: "work", kind: "direction", name: "工作" },
   { id: "old", kind: "project", name: "旧项目", parentId: "work", archived: true },
   { id: "hidden", name: "旧项目任务", parentId: "old" },
-].map(node => ({ kind: "task", ...node }));
+].map(node => ({ kind: "task", parentId: null, ...node }));
 
 test("待办池只收未完成的待办，排除日程、常驻和已归档项目下的任务", () => {
   assert.deepEqual(scenario({ nodes }).candidates(), ["写方案"]);
@@ -141,16 +156,16 @@ test("待办池按页面切换排序，项目页按截止日期、优先级和�
   ] });
 
   assert.deepEqual(daily.agenda(next, "deadline").pool, [
-    "overdue", "medium", "floating", "first-task", "task-a", "task-b",
-    "project-tie", "later-project", "later-direction", "no-deadline",
+    "overdue", "medium", "floating", "project-tie", "first-task", "task-a", "task-b",
+    "later-project", "later-direction", "no-deadline",
   ]);
   assert.deepEqual(daily.agenda(next).pool, [
-    "medium", "overdue", "floating", "first-task", "task-a", "task-b",
-    "project-tie", "later-project", "later-direction", "no-deadline",
+    "medium", "overdue", "floating", "project-tie", "first-task", "task-a", "task-b",
+    "later-project", "later-direction", "no-deadline",
   ]);
   assert.deepEqual(daily.agenda(next, "project").pool, [
-    "overdue", "medium", "later-direction", "later-project", "first-task",
-    "project-tie", "task-a", "task-b", "floating", "no-deadline",
+    "floating", "project-tie", "overdue", "medium", "first-task",
+    "task-a", "task-b", "no-deadline", "later-project", "later-direction",
   ]);
 });
 
@@ -487,4 +502,41 @@ test("预约改期保留首次预约与关联编号，拒绝结束早于开始",
   assert.deepEqual(item.originalBooking, meeting.booking);
   assert.deepEqual(item.booking, booking);
   assert.ok(daily.edit("m", { type: "schedule", booking: { ...booking, end: "09:00" } }, day).error);
+});
+
+test("多级项目路径、录入分组、待办排序和统计", () => {
+  const { summarize, markdown } = require("../core/reports");
+  const nodes = [
+    ["direction", "方向", null, 0], ["project", "另一项目", "方向", 9],
+    ["project", "一级", "方向", 1], ["project", "二级", "一级", 3],
+    ["project", "三级", "二级", 2], ["project", "四级", "三级", 1],
+    ["task", "深层任务", "四级", 0], ["task", "一级任务", "一级", 0],
+    ["task", "另一任务", "另一项目", -1], ["task", "未整理任务", null, 0],
+  ].map(([kind, id, parentId, order]) => ({ kind, id, name: id, parentId, order }));
+  const records = [{ taskId: "深层任务", date: day, start: "09:00", end: "10:00", content: "明细" },
+    { taskId: "一级任务", date: day, start: "10:00", end: "10:30", content: "其他" }];
+  const work = create({ nodes, records, plans: {} });
+  const path = work.nodePath("深层任务");
+  assert.deepEqual(path.map(node => node.id), ["方向", "一级", "二级", "三级", "四级", "深层任务"]);
+  assert.equal(shortPath(path), "方向 / … / 四级 / 深层任务");
+  assert.equal(shortPath(work.nodePath("一级任务")), "方向 / 一级 / 一级任务");
+  assert.equal(work.firstProject("深层任务").id, "一级");
+  assert.equal(work.firstProject("未整理任务"), undefined);
+  assert.equal(work.depth("四级"), 5);
+  assert.deepEqual(work.taskPickerGroups().map(group => group.label),
+    ["未整理", "方向 / 一级", "方向 / 一级 / 二级", "方向 / 一级 / 二级 / 三级",
+      "方向 / 一级 / 二级 / 三级 / 四级", "方向 / 另一项目"]);
+  assert.deepEqual(work.dailyPlan(day, "project", 0).pool.map(node => node.id),
+    ["未整理任务", "一级任务", "深层任务", "另一任务"]);
+  const filters = { excludedTypes: new Set(), excludedWorkItems: new Set() };
+  const range = { start: day, end: day };
+  const report = summarize(records, work.nodePath, range, filters);
+  const top = report.groups[0].children.get("一级");
+  assert.equal(top.minutes, 90);
+  assert.equal(top.children.get("二级").children.get("三级").children.get("四级").minutes, 60);
+  assert.match(markdown(report), /###### 四级——1\.0h\n\n- 深层任务——1\.0h\n   a\. 明细/);
+  filters.excludedWorkItems.add("二级");
+  assert.equal(summarize(records, work.nodePath, range, filters).total, 30);
+  nodes.find(node => node.id === "二级").archived = true;
+  assert.equal(work.archivedAncestor(nodes.find(node => node.id === "深层任务")).id, "二级");
 });

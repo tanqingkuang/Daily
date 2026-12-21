@@ -26,10 +26,23 @@ const DailyWork = (() => {
       return state.nodes.find((item) => item.id === id);
     }
 
-    function nodePath(taskId) {
-      const task = getNode(taskId);
-      const project = getNode(task?.parentId);
-      return project ? [getNode(project.parentId), project, task] : [task];
+    function nodePath(id) {
+      const path = [];
+      for (let node = getNode(id); node && path.length < 6; node = getNode(node.parentId)) path.unshift(node);
+      return path;
+    }
+
+    function projectOrder() {
+      const projects = [];
+      function visit(parentId, kind) {
+        for (const node of state.nodes.filter(node => node.parentId === parentId && node.kind === kind)
+          .sort((a, b) => a.order - b.order)) {
+          if (kind === "project") projects.push(node.id);
+          visit(node.id, "project");
+        }
+      }
+      visit(null, "direction");
+      return [null, ...projects];
     }
 
     function isMiscTask(node) {
@@ -56,54 +69,37 @@ const DailyWork = (() => {
       return state.nodes.reduce((min, node) => node.parentId === parentId ? Math.min(min, node.order) : min, 0) - 1;
     }
 
-    return { getNode, nodePath, isMiscTask, projectMiscTask, taskStatus, archivedAncestor, firstOrder };
+    return { getNode, nodePath, projectOrder, depth: id => nodePath(id).length,
+      firstProject: id => nodePath(id).find(node => node.kind === "project"), isMiscTask, projectMiscTask, taskStatus, archivedAncestor, firstOrder };
   }
 
-  function recentUse(records, getNode) {
+  function shortPath(path) {
+    const names = path.map(displayName);
+    return (names.length <= 3 ? names : [names[0], "…", ...names.slice(-2)]).join(" / ");
+  }
+
+  function taskPickerGroups(state, { nodePath, taskStatus, projectOrder }, editTaskId) {
     const taskTimes = new Map();
-    const projectTimes = new Map();
-    const directionTimes = new Map();
-    for (const record of records) {
+    for (const record of state.records) {
       const time = recordEndDate(record) + record.end;
-      const projectId = getNode(record.taskId)?.parentId;
-      const directionId = getNode(projectId)?.parentId ?? null;
-      for (const [times, id] of [[taskTimes, record.taskId], [projectTimes, projectId], [directionTimes, directionId]]) {
-        if (time > (times.get(id) ?? "")) times.set(id, time);
-      }
+      if (time > (taskTimes.get(record.taskId) ?? "")) taskTimes.set(record.taskId, time);
     }
-    return { taskTimes, projectTimes, directionTimes };
-  }
-
-  function taskPickerGroups(state, { getNode, taskStatus }, editTaskId) {
-    const { taskTimes, projectTimes, directionTimes } = recentUse(state.records, getNode);
-    const compare = (times) => (a, b) =>
-      (times.get(b.id) ?? "").localeCompare(times.get(a.id) ?? "") || a.order - b.order;
-    const directions = new Map();
-    const projects = new Map();
+    const projects = new Map(projectOrder().map(id => [id, {
+      id, label: id === null ? "未整理" : nodePath(id).map(displayName).join(" / "), options: [],
+    }]));
     for (const task of state.nodes) {
       if (task.kind !== "task") continue;
       const status = taskStatus(task);
       if (status && task.id !== editTaskId) continue;
-      const project = getNode(task.parentId);
-      const direction = getNode(project?.parentId);
-      const directionId = direction?.id ?? null;
-      if (!directions.has(directionId)) directions.set(directionId, {
-        id: directionId, label: direction?.name ?? "未整理", order: direction?.order ?? Infinity, options: [],
-      });
-      if (!projects.has(task.parentId)) {
-        const group = { id: task.parentId, label: project?.name ?? "—", order: project?.order ?? 0, options: [] };
-        projects.set(task.parentId, group);
-        directions.get(directionId).options.push(group);
-      }
       const name = displayName(task);
-      projects.get(task.parentId).options.push({ id: task.id, label: name + status, name, order: task.order });
+      projects.get(task.parentId)?.options.push({ id: task.id, label: name + status, name, order: task.order });
     }
-    for (const { options } of projects.values()) options.sort(compare(taskTimes));
-    for (const { options } of directions.values()) options.sort(compare(projectTimes));
-    return [...directions.values()].sort(compare(directionTimes));
+    for (const { options } of projects.values()) options.sort((a, b) =>
+      (taskTimes.get(b.id) ?? "").localeCompare(taskTimes.get(a.id) ?? "") || a.order - b.order);
+    return [...projects.values()].filter(group => group.options.length || (group.id !== null && !taskStatus(nodePath(group.id).at(-1))));
   }
 
-  function createPlanner(state, { getNode, archivedAncestor, taskStatus }) {
+  function createPlanner(state, { getNode, archivedAncestor, taskStatus, projectOrder }) {
     function plannedTasks(date) {
       // 恢复的异日日程也进入当天计划，原预约仍只在预约日自动列出。
       const manual = (state.plans[date] ?? []).map(getNode).filter(node =>
@@ -134,21 +130,12 @@ const DailyWork = (() => {
       const rank = { high: 0, medium: 1, low: 2 };
       // 未设优先级按低优先级处理。
       const byPriority = (a, b) => (rank[a.priority] ?? 2) - (rank[b.priority] ?? 2);
-      const byProject = (a, b) => {
-        if (a.parentId === b.parentId) return 0;
-        if (a.parentId == null) return -1;
-        if (b.parentId == null) return 1;
-        const projectA = getNode(a.parentId);
-        const projectB = getNode(b.parentId);
-        const directionA = getNode(projectA?.parentId);
-        const directionB = getNode(projectB?.parentId);
-        return (directionA?.order ?? 0) - (directionB?.order ?? 0) ||
-          (projectA?.order ?? 0) - (projectB?.order ?? 0) || a.parentId.localeCompare(b.parentId);
-      };
+      const projects = projectOrder();
+      const byProject = (a, b) => projects.indexOf(a.parentId) - projects.indexOf(b.parentId);
       const byTaskOrder = (a, b) => a.order - b.order || a.id.localeCompare(b.id);
       const deadlineOrder = (a, b) => byDeadline(a, b) || byPriority(a, b);
       if (sort === "project") {
-        pool.sort((a, b) => deadlineOrder(a, b) || byTaskOrder(a, b));
+        pool.sort((a, b) => byProject(a, b) || deadlineOrder(a, b) || byTaskOrder(a, b));
       } else if (sort === "deadline") {
         pool.sort((a, b) => deadlineOrder(a, b) || byProject(a, b) || byTaskOrder(a, b));
       } else {
@@ -241,10 +228,10 @@ const DailyWork = (() => {
     const records = state.records.map(record => {
       if (record.taskId !== source.id) return record;
       const moved = {
-        ...record, taskId: target.id, taskType: type, bookingId: target.bookingId,
+        ...record, taskId: target.id, taskType: type,
         note: record.note ? `${source.name}；${record.note}` : source.name,
       };
-      if (!moved.bookingId) delete moved.bookingId;
+      delete moved.bookingId;
       return moved;
     });
     const plans = Object.fromEntries(Object.entries(state.plans).map(([date, ids]) => [
@@ -271,7 +258,7 @@ const DailyWork = (() => {
     let { recordId: id, date, taskId, content, note, start, end, endNextDay } = input;
     if (!date) return { error: "请选择记录日期。" };
     const selected = getNode(taskId);
-    const project = !quick && selected?.kind === "project" ? selected : null;
+    const project = selected?.kind === "project" ? selected : null;
     const task = project ? projectMiscTask(project.id) : selected;
     const original = state.records.find((record) => record.id === id);
     if (!canRecord(task, project, original, taskStatus)) return { error: "请选择可用的工作项。" };
@@ -315,7 +302,7 @@ const DailyWork = (() => {
     };
   }
 
-  return { create, nextId, MISC_TASK_NAME, taskType, isSystemTask, displayName };
+  return { create, nextId, MISC_TASK_NAME, taskType, isSystemTask, displayName, shortPath };
 })();
 
 if (typeof module !== "undefined") module.exports = DailyWork;

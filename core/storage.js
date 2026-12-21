@@ -1,13 +1,13 @@
 const DailyStorage = (() => {
   const STORAGE_KEY = "daily-work-tracker-state-v4";
-  const seedState = { schemaVersion: 2, nodes: [{
+  const seedState = { schemaVersion: 3, nodes: [{
     id: "task-temp", kind: "task", parentId: null, name: "临时工作", fixed: true,
     order: 0, createdAt: "1970-01-01T00:00:00.000Z",
   }], records: [], plans: {} };
 
   function normalizeState(value) {
-    if (value?.schemaVersion > 2) throw new Error("数据文件来自更新的版本");
-    if (value?.schemaVersion !== 2) throw new Error("请在桌面应用中升级旧版数据");
+    if (value?.schemaVersion > 3) throw new Error("数据文件来自更新的版本");
+    if (value?.schemaVersion !== 3) throw new Error("请在桌面应用中升级旧版数据");
     return value;
   }
 
