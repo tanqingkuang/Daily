@@ -1,9 +1,54 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { scenario } = require("./scenario");
+const { create } = require("../core/work");
 
 const day = "2024-12-31";
 const next = "2025-01-01";
+
+test("合并工作项转移时间片和预约归属，并更新各日计划", () => {
+  const source = { kind: "task", id: "source", name: "原工作项", done: true };
+  const target = { kind: "task", id: "target" };
+  const state = {
+    nodes: [source, target],
+    records: [
+      { taskId: source.id, taskType: "schedule", bookingId: "old", note: "" },
+      { taskId: source.id, note: "原备注" },
+      { taskId: target.id, note: "保留" },
+    ],
+    plans: { [day]: ["source", "target", "source"], [next]: ["source"] },
+  };
+  const work = create(state);
+  const { changes } = work.mergeTask(source, target);
+  assert.deepEqual(changes.records, [
+    { taskId: "target", taskType: "todo", note: "原工作项" },
+    { taskId: "target", taskType: "todo", note: "原工作项；原备注" },
+    state.records[2],
+  ]);
+  assert.deepEqual(changes.plans, { [day]: ["target"], [next]: ["target"] });
+  assert.deepEqual(changes.nodes, [target]);
+  assert.equal(state.records[0].bookingId, "old");
+  assert.deepEqual(state.plans[next], ["source"]);
+  const schedule = { ...target, taskType: "schedule", bookingId: "new" };
+  const result = create({ ...state, nodes: [source, schedule] }).mergeTask(source, schedule).changes;
+  assert.equal(result.records[0].bookingId, "new");
+  assert.equal(result.records[0].taskType, "schedule");
+  assert.deepEqual(result.plans, { [day]: ["target"], [next]: [] });
+});
+
+test("合并拒绝系统源、自身、已完成及已归档目标，允许系统目标", () => {
+  const source = { kind: "task", id: "source" };
+  const fixed = { kind: "task", id: "fixed", fixed: true };
+  const misc = { kind: "task", id: "misc", systemRole: "misc" };
+  const done = { kind: "task", id: "done", done: true };
+  const archived = { kind: "task", id: "archived", archived: true };
+  const work = create({ nodes: [source, fixed, misc, done, archived], records: [], plans: {} });
+  for (const system of [fixed, misc]) {
+    assert.ok(work.mergeTask(system, source).error);
+    assert.ok(work.mergeTask(source, system).changes);
+  }
+  for (const target of [source, done, archived]) assert.ok(work.mergeTask(source, target).error);
+});
 
 function entry(start, end, date = day, endNextDay = false) {
   return { taskId: "task-temp", start, end, date, endNextDay };
@@ -71,6 +116,42 @@ const nodes = [
 
 test("待办池只收未完成的待办，排除日程、常驻和已归档项目下的任务", () => {
   assert.deepEqual(scenario({ nodes }).candidates(), ["写方案"]);
+});
+
+test("待办池按页面切换排序，项目页按截止日期、优先级和组内顺序排列", () => {
+  const task = (id, parentId, order, priority, deadline = next) =>
+    ({ id, name: id, kind: "task", parentId, order, priority, deadline });
+  const daily = scenario({ nodes: [
+    { id: "d2", kind: "direction", parentId: null, order: 2 },
+    { id: "d1", kind: "direction", parentId: null, order: 1 },
+    { id: "p3", kind: "project", parentId: "d2", order: 0 },
+    { id: "p2", kind: "project", parentId: "d1", order: 2 },
+    { id: "p1b", kind: "project", parentId: "d1", order: 1 },
+    { id: "p1a", kind: "project", parentId: "d1", order: 1 },
+    task("later-direction", "p3", 0, "low"),
+    task("later-project", "p2", 1),
+    task("project-tie", "p1b", 2, "low"),
+    task("task-b", "p1a", 3, "low"),
+    task("task-a", "p1a", 3),
+    task("first-task", "p1a", 2, "low"),
+    task("floating", null, 9, "low"),
+    task("medium", "p1a", 10, "medium"),
+    task("overdue", "p1a", 11, "low", day),
+    task("no-deadline", "p1a", 0, "low", ""),
+  ] });
+
+  assert.deepEqual(daily.agenda(next, "deadline").pool, [
+    "overdue", "medium", "floating", "first-task", "task-a", "task-b",
+    "project-tie", "later-project", "later-direction", "no-deadline",
+  ]);
+  assert.deepEqual(daily.agenda(next).pool, [
+    "medium", "overdue", "floating", "first-task", "task-a", "task-b",
+    "project-tie", "later-project", "later-direction", "no-deadline",
+  ]);
+  assert.deepEqual(daily.agenda(next, "project").pool, [
+    "overdue", "medium", "later-direction", "later-project", "first-task",
+    "project-tie", "task-a", "task-b", "floating", "no-deadline",
+  ]);
 });
 
 test("未整理日程仅在预约当天自动出现，按时间排序，手动计划不带到次日", () => {

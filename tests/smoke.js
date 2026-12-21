@@ -634,7 +634,7 @@ async function main() {
     await renamed.dragTo(page.locator("[data-floating]"));
     await page.waitForFunction((id) => state.nodes.find((node) => node.id === id).parentId === null, taskId);
     // 「未整理」置顶，并以角标提示待整理数量。
-    assert(await page.locator("#work-map > .tree-row").first().evaluate((row) => row.hasAttribute("data-floating")));
+    assert(await page.locator("#work-map > :first-child > .tree-row").first().evaluate((row) => row.hasAttribute("data-floating")));
     const unsortedCount = await page.evaluate(() => nodeChildren("task", null).filter((node) => !node.fixed && !node.archived && !node.done).length);
     assert.strictEqual(await page.locator("[data-floating] .tree-badge").textContent(), `${unsortedCount} 待整理`);
     await renamed.dragTo(projectRow);

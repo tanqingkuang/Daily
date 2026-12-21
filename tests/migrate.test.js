@@ -72,6 +72,19 @@ assert.deepEqual(normalizeV2(oldVersion), result);
 const named = { ...misc, id: "custom" };
 delete named.systemRole;
 assert.deepEqual(normalizeV2({ ...oldVersion, nodes: [...oldVersion.nodes, named] }).nodes.at(-1), named);
+const projectId = misc.parentId;
+const legacyMisc = { ...named, id: "task-mjabc-004" };
+const legacyTodo = { ...named, id: "task-mjabc-003", taskType: "todo" };
+const legacyRecord = { ...result.records[0], taskId: legacyMisc.id };
+const normalized = normalizeV2({ ...result,
+  nodes: result.nodes.filter(node => node.id !== misc.id).concat(legacyTodo, legacyMisc, named),
+  records: [legacyRecord],
+});
+assert.equal(normalized.nodes.find(node => node.id === legacyMisc.id).systemRole, "misc");
+assert.deepEqual(normalized.nodes.find(node => node.id === legacyTodo.id), legacyTodo);
+assert.deepEqual(normalized.nodes.at(-1), named);
+assert.deepEqual(normalized.records, [legacyRecord]);
+assert.equal(require("../core/work").create(normalized).projectMiscTask(projectId).id, legacyMisc.id);
 for (const plans of [[], { "2026-12-17": "task" }, { "2026-12-17": [1] }]) {
   assert.throws(() => normalizeV2({ ...result, plans }), /格式异常/);
 }

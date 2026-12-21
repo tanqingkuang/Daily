@@ -72,13 +72,14 @@ function reconcileMiscRoles(value) {
 
 function normalizeV2(value, invalidBookings = []) {
   const { nodes, records, plans } = validateV2(reconcileMiscRoles(value));
+  const byId = new Map(nodes.map(node => [node.id, node]));
   const marked = new Set(nodes.filter(node => node.systemRole === "misc").map(node => node.parentId));
   const normalizedNodes = nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
-    // 仅识别 v1 迁移生成的默认项，用户也可以取名「未分类」。
-    if (node.kind === "task" && node.parentId !== null && !marked.has(node.parentId) &&
-        /^task-v1-\d+$/.test(node.id) && node.name === MISC_TASK_NAME &&
-        node.taskType === "standing" && !node.archived && !node.done) {
+    // 兼容 V1.1.6 直接记到项目时按名称创建的「零碎工作」。
+    if (node.kind === "task" && byId.get(node.parentId)?.kind === "project" &&
+        !marked.has(node.parentId) && node.name === MISC_TASK_NAME &&
+        node.taskType === "standing" && !node.archived && !node.done && node.booking == null) {
       normalized.systemRole = "misc";
       marked.add(node.parentId);
     }

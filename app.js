@@ -462,14 +462,16 @@ function renderWorkItems() {
   const open = !toggledNodes.has(FLOATING);
   const unsorted = nodeChildren("task", null).filter((node) => !isSystemTask(node) && !node.archived && !node.done).length;
   document.querySelector("#work-map").innerHTML = `
+    <div>
     <div class="tree-row tree-direction" data-floating>
       <button class="text-button tree-toggle" aria-expanded="${open}" aria-label="${open ? "折叠未整理" : "展开未整理"}" data-action="tree-toggle-floating" type="button">${open ? "▾" : "▸"}</button>
       <span class="tree-floating-name">未整理</span><span class="tree-duration">${formatReportDuration(floatingMinutes)}</span>
       ${unsorted ? `<span class="tree-badge" title="${unsorted} 个工作项待整理到项目">${unsorted} 待整理</span>` : ""}
       <button type="button" class="text-button tree-add" data-action="tree-plus" aria-label="新建工作项" title="新建工作项">+</button>
     </div>
-    ${open ? `<div class="tree-children">${branch(nodeChildren("task", null), FLOATING)}</div>` : ""}` +
-    branch(nodeChildren("direction", null), ROOT) +
+    ${open ? `<div class="tree-children">${branch(nodeChildren("task", null), FLOATING)}</div>` : ""}
+    </div>
+    <div>${branch(nodeChildren("direction", null), ROOT)}</div>` +
     (state.nodes.every(node => isSystemTask(node)) ? '<p class="plan-hint">不必先分类。新建工作项会先放在「未整理」。</p>' : "");
   window.lucide?.createIcons();
 }
@@ -1833,6 +1835,33 @@ async function deleteTreeNode(node) {
   }
 }
 
+async function confirmTaskMerge(source, target) {
+  if (!work.canMergeTask(source, target)) return;
+  const records = state.records.filter(record => record.taskId === source.id);
+  const duration = formatReportDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0));
+  if (await showMessage(`将把 ${records.length} 条时间片、共 ${duration} 转到「${displayName(target)}」，并删除「${displayName(source)}」。`, true)) {
+    const { changes } = work.mergeTask(work.getNode(source.id), work.getNode(target.id));
+    if (changes && await saveChanges(changes)) refreshUi();
+  }
+}
+
+function chooseMergeTarget(source) {
+  const dialog = document.querySelector("#merge-dialog");
+  const select = dialog.querySelector("select");
+  select.innerHTML = work.taskPickerGroups().flatMap(direction => direction.options.map(project => {
+    const options = project.options.filter(({ id }) => work.canMergeTask(source, work.getNode(id)));
+    return options.length ? `<optgroup label="${escapeHtml(direction.label + " / " + project.label)}">
+      ${options.map(({ id, label }) => `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join("")}
+    </optgroup>` : "";
+  })).join("");
+  dialog.querySelector("[value=ok]").disabled = !select.options.length;
+  dialog.returnValue = "";
+  dialog.addEventListener("close", () => {
+    if (dialog.returnValue === "ok") void confirmTaskMerge(source, work.getNode(select.value));
+  }, { once: true });
+  dialog.showModal();
+}
+
 function treeMenuActions(node, row) {
   const actions = [];
   if (!node) {
@@ -1842,6 +1871,7 @@ function treeMenuActions(node, row) {
     if (node.kind === "direction") actions.push(["tree-add-project", "新建项目"]);
     if (node.kind === "project") actions.push(["tree-add-task", "新建工作项"]);
     if (node.kind === "task") actions.push(["tree-settings", "设置…"]);
+    if (node.kind === "task" && !isSystemTask(node)) actions.push(["tree-merge", "合并到…"]);
     if (node.kind === "project") actions.push(["tree-description", "编辑描述"]);
     if (node.archived || !node.done) actions.push(["tree-archive", node.archived ? "取消归档" : "归档"]);
     actions.push(["tree-delete", "删除"]);
@@ -1857,6 +1887,7 @@ async function runTreeAction(action, node, edit, editTask) {
   }
   if (!node || isSystemTask(node)) return;
   if (action === "tree-settings") editTask(node);
+  if (action === "tree-merge") chooseMergeTarget(node);
   if (action === "tree-description") edit(node);
   if (action === "tree-archive" && (node.archived || !node.done)) {
     await saveNodes(state.nodes.map((entry) => entry === node ? { ...entry, archived: !entry.archived } : entry));
@@ -1919,6 +1950,7 @@ function treeDropTarget(event, draggedId) {
   const row = event.target.closest("[data-node], [data-floating]");
   if (!source || isSystemTask(source) || !row || saving || loading) return;
   const target = work.getNode(row.dataset.node);
+  if (work.canMergeTask(source, target)) return { source, row, merge: target };
   const parentId = target?.id ?? null;
   if (source.parentId === parentId) return;
   if ((source.kind === "project" && target?.kind === "direction") ||
@@ -1959,8 +1991,9 @@ function bindTreeDrag(map) {
     clearDrop();
     if (!target) return;
     event.preventDefault();
-    const { source, parentId } = target;
+    const { source, parentId, merge } = target;
     draggedId = undefined;
+    if (merge) return confirmTaskMerge(source, merge);
     await saveNodes(state.nodes.map((node) => node === source ?
       { ...node, parentId, order: nextOrder(parentId) } : node));
   });

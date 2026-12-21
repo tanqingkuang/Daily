@@ -205,3 +205,18 @@ test("多项目只在时间线内横向滚动，不遮挡工作树和保存按�
   assert.ok(bounds.save <= bounds.tree);
   assert.ok(bounds.left > 0);
 });
+
+test("工作树右键合并未整理工作项并保存时间片归属", async () => {
+  await page.click('.nav-item[data-view="work-items"]');
+  await page.locator('#work-map [data-node="beta"]').click({ button: "right" });
+  await page.locator("#tree-menu").getByRole("button", { name: "合并到…" }).click();
+  await page.selectOption("#merge-dialog select", "alpha");
+  await page.click('#merge-dialog [value="ok"]');
+  await page.click('#message-dialog [value="ok"]');
+  await page.locator('#work-map [data-node="beta"]').waitFor({ state: "detached" });
+  const saved = JSON.parse(fs.readFileSync(file));
+  const record = saved.records.find(r => r.id === "r");
+  assert.equal(record.taskId, "alpha");
+  assert.match(record.note, /beta/);
+  assert.ok(!saved.nodes.some(node => node.id === "beta"));
+});

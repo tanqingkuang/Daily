@@ -129,13 +129,31 @@ const DailyWork = (() => {
       const planned = plannedTasks(today);
       const plannedIds = new Set(planned.map((node) => node.id));
       const pool = state.nodes.filter((node) => availableTodo(node) && !plannedIds.has(node.id));
-      const byDeadline = (a, b) => (a.deadline || "9999-12-31").localeCompare(b.deadline || "9999-12-31");
+      const byDeadline = (a, b) =>
+        Number(!a.deadline) - Number(!b.deadline) || (a.deadline || "").localeCompare(b.deadline || "");
       const rank = { high: 0, medium: 1, low: 2 };
       // 未设优先级按低优先级处理。
       const byPriority = (a, b) => (rank[a.priority] ?? 2) - (rank[b.priority] ?? 2);
-      const priorityOrder = (a, b) => byPriority(a, b) || byDeadline(a, b) || a.order - b.order;
-      pool.sort(sort === "deadline"
-        ? (a, b) => byDeadline(a, b) || byPriority(a, b) || a.order - b.order : priorityOrder);
+      const byProject = (a, b) => {
+        if (a.parentId === b.parentId) return 0;
+        if (a.parentId == null) return -1;
+        if (b.parentId == null) return 1;
+        const projectA = getNode(a.parentId);
+        const projectB = getNode(b.parentId);
+        const directionA = getNode(projectA?.parentId);
+        const directionB = getNode(projectB?.parentId);
+        return (directionA?.order ?? 0) - (directionB?.order ?? 0) ||
+          (projectA?.order ?? 0) - (projectB?.order ?? 0) || a.parentId.localeCompare(b.parentId);
+      };
+      const byTaskOrder = (a, b) => a.order - b.order || a.id.localeCompare(b.id);
+      const deadlineOrder = (a, b) => byDeadline(a, b) || byPriority(a, b);
+      if (sort === "project") {
+        pool.sort((a, b) => deadlineOrder(a, b) || byTaskOrder(a, b));
+      } else if (sort === "deadline") {
+        pool.sort((a, b) => deadlineOrder(a, b) || byProject(a, b) || byTaskOrder(a, b));
+      } else {
+        pool.sort((a, b) => byPriority(a, b) || byDeadline(a, b) || byProject(a, b) || byTaskOrder(a, b));
+      }
       const tasks = state.nodes.filter((node) => node.kind === "task");
       const overdue = tasks.filter((node) => node.booking?.date < today && !node.done &&
         !plannedIds.has(node.id) && !archivedAncestor(node));
@@ -212,6 +230,29 @@ const DailyWork = (() => {
     return changes;
   }
 
+  function canMergeTask({ taskStatus }, source, target) {
+    return source?.kind === "task" && !isSystemTask(source) &&
+      target?.kind === "task" && source.id !== target.id && !taskStatus(target);
+  }
+
+  function mergeTask(state, source, target) {
+    if (!canMergeTask(createTree(state), source, target)) return { error: "请选择可合并的工作项。" };
+    const type = taskType(target);
+    const records = state.records.map(record => {
+      if (record.taskId !== source.id) return record;
+      const moved = {
+        ...record, taskId: target.id, taskType: type, bookingId: target.bookingId,
+        note: record.note ? `${source.name}；${record.note}` : source.name,
+      };
+      if (!moved.bookingId) delete moved.bookingId;
+      return moved;
+    });
+    const plans = Object.fromEntries(Object.entries(state.plans).map(([date, ids]) => [
+      date, [...new Set(ids.flatMap(id => id !== source.id ? [id] : type === "todo" ? [target.id] : []))],
+    ]));
+    return { changes: { records, plans, nodes: state.nodes.filter(node => node.id !== source.id) } };
+  }
+
   function validateInterval(start, end, endNextDay, quick) {
     if (quick && !start) return "今天还没有记录，没有可接续的时间，请先填写开始时间。";
     if (!start || !end) return "请填写有效的时间，例如 9:00、09:00 或 9:5。";
@@ -267,6 +308,8 @@ const DailyWork = (() => {
     return {
       ...tree, ...createPlanner(state, tree), saveRecord,
       taskPickerGroups: id => taskPickerGroups(state, tree, id),
+      canMergeTask: (source, target) => canMergeTask(tree, source, target),
+      mergeTask: (source, target) => mergeTask(state, source, target),
       editTask: (node, fields, today) => editTask(state, tree.getNode, node, fields, today),
       completion: (node, done, now) => tree.archivedAncestor(node) ? null : completion(state, node, done, now),
     };
