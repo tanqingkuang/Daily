@@ -986,7 +986,7 @@ function drawReviewTrend({ points, name }) {
         tooltip: { callbacks: { label: ({ datasetIndex, dataIndex }) => {
           const day = points[dataIndex];
           return datasetIndex ? "占当日总工时：" + day.percent.toFixed(1) + "%" :
-            "投入：" + DailyTime.formatDetailedDuration(Math.round(day.minutes)) + (day.total ? "" : "（当日无记录）");
+            "投入：" + DailyReview.duration(day.minutes) + (day.total ? "" : "（当日无记录）");
         } } },
       },
       scales: {
@@ -1026,11 +1026,12 @@ function renderReview() {
     reviewControl("export").disabled = true;
     results.innerHTML = `<p class="empty-state">${text}</p>`;
   };
-  if (!range.start || !range.end || range.start > range.end) return empty("请选择有效的起止日期");
+  const error = DailyReview.rangeError(range);
+  if (error) return empty(error);
   const summary = DailyReports.summarize(state.records, work.nodePath, range,
     { excludedTypes: new Set(), excludedWorkItems: new Set() });
   if (!summary.byRecord.size) return empty("这段时间没有时间片");
-  const options = { time, misc: !time, level, notes: reviewControl("notes").checked,
+  const options = { mode: time ? "time" : "misc", level, notes: reviewControl("notes").checked,
     parentShare: reviewControl("parent").checked };
   reviewReport = DailyReview.build(summary, { ...options, detailId: reviewDetailId });
   const visible = id => !id || reviewReport.sections.some(s => s.rows.some(r => r.detailKey === id));
@@ -1040,7 +1041,7 @@ function renderReview() {
   reviewControl("export").disabled = false;
   const metrics = reviewReport.metrics.map(([label, value]) =>
     `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("");
-  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey }, headers) {
+  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey }, percentages) {
     const highlight = subtotal || (title && !depth);
     const active = detailKey === reviewDetailId;
     const branch = time && !task;
@@ -1049,14 +1050,14 @@ function renderReview() {
     return `<tr ${drill} class="${highlight ? "review-total" : ""}">${cells.map((cell, i) => {
       const hint = i ? hints[i] : title && title + " · " + tip;
       const indent = i ? "" : ` style="padding-left:${10 + depth * 16}px"`;
-      const bar = headers[i].startsWith("占") && cell !== "—" ?
+      const bar = percentages.includes(i) && cell !== "—" ?
         `<span class="review-bar"><i style="width:${cell}"></i></span>` : "";
       return `<td${indent}${hint ? ` title="${escapeHtml(hint)}"` : ""}>${bar}${escapeHtml(cell)}</td>`;
     }).join("")}</tr>`;
   }
-  function table({ headers, rows }) {
+  function table({ headers, rows, percentages = [] }) {
     return `<table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map(item => row(item, headers)).join("")}</tbody></table>`;
+      <tbody>${rows.map(item => row(item, percentages)).join("")}</tbody></table>`;
   }
   results.innerHTML = `<dl class="review-metrics" title="按有记录的日期计算日均；方向数不含未整理，项目数含上级项目，工作项数含系统项">${metrics}</dl>` +
     (reviewDetailId ? `<section id="review-trend">

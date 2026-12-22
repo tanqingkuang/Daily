@@ -48,6 +48,55 @@ async function moveEditedRecord(note) {
   assert.equal(JSON.parse(fs.readFileSync(file)).records[0].taskId, "alpha");
 }
 
+test("复盘区分无记录、零投入和不足半分钟，提示与明细及导出一致", async () => {
+  const { shiftDate } = require("../core/time");
+  const records = ["beta","alpha","task-temp"].map(taskId =>
+    ({ ...data.records[0], id: taskId, taskId, end: "09:01" }));
+  records.push({ ...data.records[0], date: shiftDate(today, -1), taskId: "alpha" });
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
+  await page.reload();
+  await page.click('[data-view="review"]');
+  await page.fill("#review-start", shiftDate(today, -2));
+  await page.fill("#review-end", today);
+  await page.getByRole("cell", { name: "beta", exact: true }).dblclick();
+  const [shares, label] = await page.locator("#review-chart").evaluate(canvas => {
+    const chart = Chart.getChart(canvas);
+    return [chart.data.datasets[1].data, chart.options.plugins.tooltip.callbacks.label({ datasetIndex: 0, dataIndex: 2 })];
+  });
+  assert.deepEqual(shares.slice(0,2), [null, 0]);
+  assert.equal(shares[2].toFixed(1), "33.3");
+  assert.match(label, /<1min/);
+  assert.match(await page.innerText("#review-records"), /<1min/);
+  await page.click("#review-export");
+  assert.match(await page.inputValue("#export-markdown"), /&lt;1min/);
+  await page.click("#close-export-modal");
+  await page.fill("#review-start", "2000-01-01");
+  assert.match(await page.innerText("#review-results"), /3660/);
+  assert.ok(await page.isDisabled("#review-export"));
+});
+
+test("项目层级三种退出方式均恢复原状，复盘不调用保存", async () => {
+  await page.evaluate(() => {
+    const save = storage.save;
+    window.saveCalls = 0;
+    storage.save = (...args) => { window.saveCalls++; return save(...args); };
+  });
+  await page.click('[data-view="review"]');
+  await page.selectOption("#review-level", "project");
+  const initial = await page.innerText("#review-results");
+  const toggle = () => page.getByRole("cell", { name: "未整理", exact: true }).dblclick();
+  for (const close of [toggle, () => page.keyboard.press("Escape"), () => page.click("#review-clear")]) {
+    await toggle();
+    assert.ok(await page.isVisible("#review-chart"));
+    await close();
+    assert.equal(await page.innerText("#review-results"), initial);
+  }
+  await page.click("#review-misc");
+  await page.click("#review-export");
+  await page.click("#close-export-modal");
+  assert.equal(await page.evaluate(() => window.saveCalls), 0);
+});
+
 test("每日趋势按峰值分档，左右轴从零开始且刻度对齐", async () => {
   for (const [minutes, ceiling] of [[4, 5], [5, 5], [6, 10], [11, 20], [21, 40], [41, 60], [61, 80], [81, 100], [100, 100]]) {
     const split = new Date(Date.UTC(2026, 0, 1, 9, minutes)).toISOString().slice(11, 16);

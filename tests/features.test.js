@@ -6,6 +6,38 @@ const { create, shortPath } = require("../core/work");
 const day = "2024-12-31";
 const next = "2025-01-01";
 
+function reviewFixture(nodes, records, range, options) {
+  const tree = create({ nodes: [require("../migrate").TEMP_TASK, ...nodes] });
+  const report = require("../core/reports").summarize(records, tree.nodePath, range,
+    { excludedTypes: new Set(), excludedWorkItems: new Set() });
+  return require("../core/review").build(report, { mode: "time", level: "task", ...options });
+}
+
+test("复盘最多 3660 个自然日，超限明确拒绝而不是省略无记录日", () => {
+  const build = offset => reviewFixture([], [entry("10:00", "10:10")],
+    { start: day, end: require("../core/time").shiftDate(day, offset) }, { detailId: "node:task-temp" });
+  assert.equal(build(3659).trend.points.length, 3660);
+  for (const offset of [3660, 3661]) assert.throws(() => build(offset), /3660/);
+});
+
+test("复盘跨年按起始日归属，范围外记录参与分摊但不列入明细", () => {
+  const records = [entry("23:00", "01:00", day, true), entry("00:00", "01:00", next)];
+  for (const [date, minutes] of [[day, 90], [next, 30]]) {
+    const report = reviewFixture([], records, { start: date, end: date }, { detailId: "node:task-temp" });
+    assert.deepEqual(report.trend.points, [{ date, minutes, total: minutes, percent: 100 }]);
+    assert.deepEqual(report.sections.at(-1).rows.map(r => r.cells[0]), [date]);
+  }
+});
+
+test("多级项目聚焦保留祖先旁支入口和同级工作项", () => {
+  const nodes = [["d", null], ["p", "d"], ["q", "d"], ["r", "p"], ["s", "p"],
+    ["a","r"], ["b","r"], ["c","s"], ["e","q"]].map(([id, parentId], i) =>
+      ({ id, parentId, name: id, kind: !i ? "direction" : i < 5 ? "project" : "task" }));
+  const records = nodes.slice(5).map(n => ({ ...entry("09:00","10:00"), taskId: n.id }));
+  const report = reviewFixture(nodes, records, { start: day, end: day }, { detailId: "node:a" });
+  assert.deepEqual(report.sections[0].rows.map(r => r.cells[0]).sort(), ["a","b","d","p","q","r","s"]);
+});
+
 test("复盘按直属项目区分两类零碎工作，分摊并行时长，不重复累计父项目", () => {
   const review = require("../core/review");
   const work = require("../core/work");
@@ -24,7 +56,7 @@ test("复盘按直属项目区分两类零碎工作，分摊并行时长，不�
   ] });
   const report = require("../core/reports").summarize(records, tree.nodePath, { start: day, end: day },
     { excludedTypes: new Set(), excludedWorkItems: new Set() });
-  const options = { time: true, misc: true, level: "task", detailId: "node:m", notes: true };
+  const options = { mode: "time", level: "task", detailId: "node:m", notes: true };
   const md = review.markdown(review.build(report, options));
   const focused = review.build({ ...report, range: { start: day, end: next } }, options);
   assert.deepEqual(focused.trend.points, [
@@ -32,16 +64,18 @@ test("复盘按直属项目区分两类零碎工作，分摊并行时长，不�
     { date: next, total: 0, minutes: 0, percent: null },
   ]);
   assert.ok(md.includes("总工时：2h"));
-  assert.ok(md.includes("零碎工作合计 | 1h15min | 62.5% | 2 | 38min"));
-  assert.ok(md.includes("研发 / 工具 / 编辑器 | 1h30min | 45min | 50.0%"));
+  const misc = review.markdown(review.build(report, { ...options, mode: "misc" }));
+  assert.doesNotMatch(md, /零碎工作合计/);
+  assert.ok(misc.includes("零碎工作合计 | 1h15min | 62.5% | 2 | 38min"));
+  assert.ok(misc.includes("研发 / 工具 / 编辑器 | 1h30min | 45min | 50.0%"));
   assert.ok(md.includes("编辑器 / 零碎工作 | 45min | 37.5% | 50.0%"));
   assert.ok(md.includes("甲&#124;乙"));
-  const onlyMisc = review.markdown(review.build(report, { ...options, time: false, notes: false }));
+  const onlyMisc = review.markdown(review.build(report, { ...options, mode: "misc", notes: false }));
   assert.doesNotMatch(onlyMisc, /独立项|独立工作项|甲|时间分配/);
   const scoped = review.markdown(review.build(report, { ...options, detailId: "node:m" }));
   assert.match(scoped, /答疑/);
   assert.doesNotMatch(scoped, /临时讨论/);
-  const loose = review.markdown(review.build(report, { ...options, time: false, detailId: "node:task-temp" }));
+  const loose = review.markdown(review.build(report, { ...options, mode: "misc", detailId: "node:task-temp" }));
   assert.match(loose, /临时讨论/);
   assert.doesNotMatch(loose, /答疑/);
 });

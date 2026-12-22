@@ -1,10 +1,16 @@
 const DailyReview = (() => {
   const { isSystemTask } = typeof module !== "undefined" ? require("./work") : DailyWork;
   const { byMinutes } = typeof module !== "undefined" ? require("./reports") : DailyReports;
-  const { shiftDate, recordEndLabel, formatDetailedDuration } = typeof module !== "undefined" ? require("./time") : DailyTime;
+  const { recordEndLabel, formatDetailedDuration } = typeof module !== "undefined" ? require("./time") : DailyTime;
 
   const duration = minutes => minutes > 0 && minutes < 0.5 ? "<1min" : formatDetailedDuration(Math.round(minutes));
   const share = (minutes, base) => base ? (minutes * 100 / base).toFixed(1) + "%" : "—";
+
+  function rangeError({ start, end }) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
+        !Number.isFinite(Date.parse(end) - Date.parse(start)) || start > end) return "请选择有效的起止日期";
+    return Date.parse(end) - Date.parse(start) >= 3660 * 86400000 ? "单次复盘最多 3660 天，请缩短日期范围" : "";
+  }
 
   function dailyTrend(range, byRecord, group, name) {
     const selected = new Set(group.records);
@@ -15,12 +21,9 @@ const DailyReview = (() => {
       if (selected.has(record)) day.minutes += minutes;
       days.set(day.date, day);
     }
-    // 避免异常长的自定义范围生成数百万个空日期。
-    if (Date.parse(range.end) - Date.parse(range.start) < 3660 * 86400000) {
-      for (let date = range.start; date <= range.end; date = shiftDate(date, 1)) {
-        if (!days.has(date)) days.set(date, { date, total: 0, minutes: 0 });
-        if (date === range.end) break;
-      }
+    for (let stamp = Date.parse(range.start); stamp <= Date.parse(range.end); stamp += 86400000) {
+      const date = new Date(stamp).toISOString().slice(0, 10);
+      if (!days.has(date)) days.set(date, { date, total: 0, minutes: 0 });
     }
     const points = [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
     for (const day of points) day.percent = day.total ? day.minutes * 100 / day.total : null;
@@ -28,7 +31,12 @@ const DailyReview = (() => {
   }
 
   // 复用统计页的分摊结果。汇总、明细与导出使用同一批记录，不重新分摊子集。
-  function build({ range, total, byRecord, groups }, { time, misc, level, notes, parentShare = true, detailId = null }) {
+  function build({ range, total, byRecord, groups }, { mode, level, notes, parentShare = true, detailId = null }) {
+    const error = rangeError(range);
+    if (error) throw new RangeError(error);
+    const time = mode === "time";
+    const misc = mode === "misc";
+    if (!time && !misc) throw new Error("未知复盘类型");
     const days = new Set([...byRecord.keys()].map(r => r.date)).size;
     const projects = [];
     const buckets = { project: [], loose: [] };
@@ -78,7 +86,7 @@ const DailyReview = (() => {
         const count = items.reduce((sum, g) => sum + g.records.length, 0);
         return { cells: [label, duration(minutes), share(minutes, total), count, count ? duration(minutes / count) : "—"] };
       }
-      sections.push({ name: "零碎工作", headers: ["类别", "投入", "占总工时", "时间片", "单次平均"], rows: [
+      sections.push({ name: "零碎工作", percentages: [2], headers: ["类别", "投入", "占总工时", "时间片", "单次平均"], rows: [
         summary("项目内零碎工作", buckets.project),
         { ...summary("未整理下的零碎工作", buckets.loose), detailKey: buckets.loose.length ? "node:" + buckets.loose[0].id : undefined },
         { ...summary("零碎工作合计", [...buckets.project, ...buckets.loose]), subtotal: true },
@@ -86,7 +94,7 @@ const DailyReview = (() => {
       // 每条零碎工作只列在直属项目，分母包含该项目的下级工时。
       if (buckets.project.length) {
         const paths = new Map(projects.map(p => [p.group.id, p]));
-        sections.push({ name: "项目内零碎工作", headers: ["项目", "含下级总工时", "直属零碎工时", "占项目工时", "时间片", "单次平均"],
+        sections.push({ name: "项目内零碎工作", percentages: [3], headers: ["项目", "含下级总工时", "直属零碎工时", "占项目工时", "时间片", "单次平均"],
           rows: byMinutes(buckets.project).map(g => {
             const { group, path } = paths.get(g.parentId);
             return { detailKey: "node:" + g.id, cells: [path, duration(group.minutes), duration(g.minutes), share(g.minutes, group.minutes),
@@ -105,7 +113,7 @@ const DailyReview = (() => {
         const parent = row.ancestors.at(-1);
         return parent === branch || (!row.task && selected.ancestors.includes(parent));
       });
-      sections.push({ name: "时间分配", headers: ["工作树", "投入", "占总工时", ...(compare ? ["占上级工时"] : []), "时间片"], rows: visible });
+      sections.push({ name: "时间分配", percentages: compare ? [2, 3] : [2], headers: ["工作树", "投入", "占总工时", ...(compare ? ["占上级工时"] : []), "时间片"], rows: visible });
     }
     if (rows.length) {
       rows.sort((a,b) => a.record.date.localeCompare(b.record.date) || a.record.start.localeCompare(b.record.start));
@@ -134,7 +142,7 @@ const DailyReview = (() => {
     }
     return lines.join("\n");
   }
-  return { build, markdown };
+  return { build, markdown, duration, rangeError };
 })();
 
 if (typeof module !== "undefined") module.exports = DailyReview;
