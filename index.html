@@ -10,6 +10,7 @@
     <script src="./core/work.js" defer></script>
     <script src="./core/reports.js" defer></script>
     <script src="./node_modules/chart.js/dist/chart.umd.js" defer></script>
+    <script src="./core/review-activity.js" defer></script>
     <script src="./core/review.js" defer></script>
     <script src="./core/storage.js" defer></script>
     <script src="./app.js" defer></script>
@@ -320,7 +321,14 @@
             <div class="segmented" role="group" aria-label="分析视图" id="review-mode">
               <button type="button" id="review-time" class="active" aria-pressed="true">时间分配</button>
               <button type="button" id="review-misc" aria-pressed="false">零碎工作</button>
+              <button type="button" id="review-rhythm" aria-pressed="false">工作节奏</button>
+              <button type="button" id="review-follow" aria-pressed="false">积压与跟进</button>
             </div>
+            <select id="review-short" aria-label="短时间片上限" hidden>
+              <option value="10">短片 ≤ 10 分钟</option>
+              <option value="15" selected>短片 ≤ 15 分钟</option>
+              <option value="30">短片 ≤ 30 分钟</option>
+            </select>
             <select id="review-level" aria-label="默认展开层级" title="默认展开层级，双击方向或项目可单独展开">
               <option value="direction">方向</option><option value="project">项目</option>
               <option value="task" selected>工作项</option>

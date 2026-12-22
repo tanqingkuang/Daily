@@ -13,6 +13,72 @@ function reviewFixture(nodes, records, range, options) {
   return require("../core/review").build(report, { mode: "time", level: "task", ...options });
 }
 
+function activityReport(mode, nodes, records, plans = {}, options = {}) {
+  const state = { nodes: [require("../migrate").TEMP_TASK, ...nodes], records, plans };
+  return reviewFixture(nodes, records, { start: day, end: next },
+    { state, work: create(state), mode, today: next, ...options });
+}
+
+const activityNodes = [
+  { kind: "direction", id: "d", name: "研发" },
+  { kind: "project", id: "p", name: "项目", parentId: "d" },
+  { kind: "task", id: "a", name: "评审", parentId: "p" },
+  { kind: "task", id: "b", name: "答疑", parentId: "p" },
+];
+
+test("节奏分开计算同项目、跨项目、相接同项以及跨日，空白日不补零次切换", () => {
+  const records = [
+    { ...entry("10:00", "10:20"), taskId: "b" },
+    { ...entry("09:00", "09:15"), taskId: "a" },
+    { ...entry("09:15", "10:00"), taskId: "a" },
+    entry("10:20", "11:20"),
+  ];
+  const report = activityReport("rhythm", activityNodes, records);
+  assert.deepEqual(report.trend.points.map(p => p.values), [[2,1], [null,null]]);
+  assert.deepEqual(report.sections[0].rows.map(r => r.cells[1]), [1,2,1]);
+  assert.deepEqual(report.sections[1].rows[0].cells, [day, "2h20min", 4, 1, 2, 1, "1h"]);
+  const longer = activityReport("rhythm", activityNodes, [...records, entry("08:00", "09:00", next)], {},
+    { short: 30, detailId: "band:0" });
+  assert.equal(longer.sections.at(-1).rows.length, 2);
+  assert.equal(longer.trend.points[0].minutes, 35);
+  assert.equal(longer.trend.points[1].percent, 0);
+});
+
+test("节奏按原始片长分组，重叠不计切换，分摊投入不重复", () => {
+  const report = activityReport("rhythm", activityNodes, [
+    { ...entry("09:00", "10:00"), taskId: "a" }, entry("09:20", "09:30")]);
+  assert.deepEqual(report.trend.points[0].values, [0,0]);
+  assert.deepEqual(report.sections[0].rows.map(r => r.cells[3]), ["5min","0min","55min"]);
+});
+
+test("跟进区分规划空白日、当前池与期内完成，去重逾期，项目含下级，忽略归档积压", () => {
+  const nodes = [...activityNodes.slice(0,2),
+    { ...activityNodes[2], deadline: day, createdAt: "2024-12-29T12:00:00" },
+    { ...activityNodes[3], done: true, completedAt: next + "T09:00:00" },
+    { kind: "project", id: "q", name: "空项目", parentId: "p" },
+    { kind: "project", id: "z", name: "归档", parentId: "d", archived: true },
+    { kind: "task", id: "x", parentId: "z", name: "已归档" },
+    { kind: "task", id: "s", name: "会议", taskType: "schedule", booking: { date: day, start: "10:00" } },
+    { kind: "task", id: "t", name: "常驻", taskType: "standing" }];
+  const plans = { [day]: ["a","s"], [next]: ["b"] };
+  const report = activityReport("follow", nodes, [{ ...entry("08:00","08:10", next), taskId: "a" }], plans);
+  assert.deepEqual(report.trend.points.map(p => p.values), [[2,0],[1,1]]);
+  assert.deepEqual(report.metrics.map(pair => pair[1]), [2,2,1,2,1,2,1]);
+  const rows = report.sections.flatMap(s => s.rows);
+  assert.equal(rows.find(r => r.detailKey === "pool:a").cells[2], 3);
+  assert.equal(rows.find(r => r.detailKey === "project:p").cells[1], "10min");
+  assert.equal(rows.find(r => r.detailKey === "plan:a").cells[2], 1);
+  assert.doesNotMatch(require("../core/review").markdown(report), /常驻|已归档/);
+});
+
+test("无时间片也能查看待办，迁移占位日期不虚构积压时长，未来规划不算空白", () => {
+  const report = activityReport("follow", [{ kind: "task", name: "待办", id: "a", createdAt: "1970-01-01T00:00:00Z" }],
+    [], { [next]: ["a"] }, { today: day, detailId: "pool:a" });
+  assert.equal(report.sections[0].rows[0].cells[2], 0);
+  assert.equal(report.sections[1].rows[0].cells[2], "—");
+  assert.equal(report.trend.points[0].percent, null);
+});
+
 test("复盘最多 3660 个自然日，超限明确拒绝而不是省略无记录日", () => {
   const build = offset => reviewFixture([], [entry("10:00", "10:10")],
     { start: day, end: require("../core/time").shiftDate(day, offset) }, { detailId: "node:task-temp" });

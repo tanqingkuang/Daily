@@ -48,6 +48,52 @@ async function moveEditedRecord(note) {
   assert.equal(JSON.parse(fs.readFileSync(file)).records[0].taskId, "alpha");
 }
 
+test("节奏切换短片阈值、查看当天和导出，切到跟进后不残留明细", async () => {
+  const records = [...data.records, { ...data.records[0], id: "short", taskId: "alpha",
+    start: "10:00", end: "10:20", content: "校验计划", note: "附注内容" }];
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
+  await page.reload();
+  await page.click('[data-view="review"]');
+  await page.click("#review-rhythm");
+  const results = page.locator("#review-results");
+  assert.match(await results.innerText(), /每日趋势 · 工作切换/);
+  await page.selectOption("#review-short", "30");
+  await results.getByRole("cell", { name: "≤ 30 分钟" }).dblclick();
+  assert.equal(await page.locator("#review-records tbody tr").count(), 1);
+  await page.check("#review-notes");
+  await page.click("#review-export");
+  const md = await page.inputValue("#export-markdown");
+  assert.match(md, /校验计划.*附注内容/);
+  assert.doesNotMatch(md, /会议/);
+  await page.click("#close-export-modal");
+  await page.keyboard.press("Escape");
+  await results.getByRole("cell", { name: today, exact: true }).dblclick();
+  assert.equal(await page.locator("#review-records tbody tr").count(), 2);
+  await page.click("#review-follow");
+  assert.equal(await page.locator("#review-records").count(), 0);
+  assert.match(await results.innerText(), /规划与完成/);
+  await results.getByRole("cell", { name: "d / p / alpha", exact: true }).dblclick();
+  assert.match(await page.innerText("#review-records"), /校验计划/);
+  await page.click("#review-clear");
+  await page.click("#review-export");
+  assert.match(await page.inputValue("#export-markdown"), /规划项数.*完成项数/);
+  await page.click("#close-export-modal");
+});
+
+test("无时间片跟进仍可查积压并导出，其他视图保留空状态", async () => {
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records: [], plans: { [today]: ["alpha"] } });
+  await page.reload();
+  await page.click('[data-view="review"]');
+  await page.click("#review-follow");
+  assert.match(await page.innerText("#review-results"), /规划及逾期日程[\s\S]*alpha[\s\S]*TODO 池[\s\S]*beta/);
+  await page.getByRole("cell", { name: "未整理 / beta" }).dblclick();
+  assert.ok(await page.isVisible("#review-chart"));
+  assert.ok(await page.isEnabled("#review-export"));
+  await page.click("#review-rhythm");
+  assert.ok(await page.isDisabled("#review-export"));
+  assert.match(await page.innerText("#review-results"), /没有时间片/);
+});
+
 test("复盘区分无记录、零投入和不足半分钟，提示与明细及导出一致", async () => {
   const { shiftDate } = require("../core/time");
   const records = ["beta","alpha","task-temp"].map(taskId =>
@@ -147,7 +193,7 @@ test("零碎工作可单看项目、未整理或全部，时间片与导出同�
   await page.click('[data-view="review"]');
   await page.click("#review-misc");
   assert.ok(await page.isHidden("#review-level"));
-  assert.equal(await page.locator("#review-view select").count(), 2);
+  assert.equal(await page.locator("#review-view select:visible").count(), 1);
   const text = () => page.innerText("#review-results");
   assert.doesNotMatch(await text(), /独立工作项/);
   await page.getByRole("cell", { name: "d / p", exact: true }).dblclick();
@@ -162,6 +208,12 @@ test("零碎工作可单看项目、未整理或全部，时间片与导出同�
   assert.doesNotMatch(await text(), /项目答疑/);
   await loose.dblclick();
   assert.doesNotMatch(await text(), /项目答疑|临时协调|会议/);
+  await page.getByRole("cell", { name: "零碎工作合计" }).dblclick();
+  assert.equal(await page.locator("#review-records tbody tr").count(), 2);
+  assert.doesNotMatch(await text(), /会议/);
+  await page.getByRole("cell", { name: "项目内零碎工作", exact: true }).dblclick();
+  assert.match(await text(), /项目答疑/);
+  assert.doesNotMatch(await text(), /临时协调/);
 });
 
 test("直接双击工作项和经项目进入结果相同，保留同级项目行并允许切换", async () => {

@@ -962,7 +962,7 @@ let reviewReport;
 let reviewDetailId = null;
 let reviewChart;
 
-function drawReviewTrend({ points, name }) {
+function drawReviewTrend({ points, name, labels }) {
   const blue = "#2875ce", teal = "#008578";
   const peak = points.reduce((max, day) => Math.max(max, day.percent ?? 0), 0);
   const percentMax = [5, 10, 20, 40, 60, 80].find(limit => peak <= limit + 1e-9) ?? 100;
@@ -971,7 +971,10 @@ function drawReviewTrend({ points, name }) {
     type: "line",
     data: {
       labels: points.map(p => p.date),
-      datasets: [
+      datasets: labels ? labels.map((label, i) => ({
+        label, data: points.map(p => p.values[i]), borderColor: i ? teal : blue,
+        backgroundColor: i ? teal : blue, borderDash: i ? [5, 3] : [],
+      })) : [
         { label: "投入（小时）", data: points.map(p => p.minutes / 60), borderColor: blue, backgroundColor: blue },
         { label: "占当日总工时", data: points.map(p => p.percent), yAxisID: "percent",
           borderColor: teal, backgroundColor: teal, borderDash: [5, 3] },
@@ -985,6 +988,7 @@ function drawReviewTrend({ points, name }) {
         legend: { onClick: null, labels: { boxHeight: 2, boxWidth: 18 } },
         tooltip: { callbacks: { label: ({ datasetIndex, dataIndex }) => {
           const day = points[dataIndex];
+          if (labels) return labels[datasetIndex] + "：" + day.values[datasetIndex];
           return datasetIndex ? "占当日总工时：" + day.percent.toFixed(1) + "%" :
             "投入：" + DailyReview.duration(day.minutes) + (day.total ? "" : "（当日无记录）");
         } } },
@@ -992,13 +996,13 @@ function drawReviewTrend({ points, name }) {
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0,
           callback: i => points.length > 366 ? points[i].date : points[i].date.slice(5) } },
-        y: { min: 0, ticks: { ...ticks, color: blue } },
-        percent: { position: "right", min: 0, max: percentMax, grid: { display: false },
+        y: { min: 0, ticks: labels ? { precision: 0, maxTicksLimit: 5 } : { ...ticks, color: blue } },
+        percent: { display: !labels, position: "right", min: 0, max: percentMax, grid: { display: false },
           ticks: { ...ticks, color: teal, callback: n => n + "%" } },
       },
     },
   });
-  reviewChart.canvas.setAttribute("aria-label", name + "每日投入和占当日总工时比例");
+  reviewChart.canvas.setAttribute("aria-label", name + (labels ? labels.join("、") : "每日投入和占当日总工时比例"));
 }
 
 function setReviewPeriod() {
@@ -1012,7 +1016,10 @@ function setReviewPeriod() {
 function renderReview() {
   setReviewPeriod();
   const level = reviewControl("level").value;
-  const time = reviewControl("time").classList.contains("active");
+  const mode = reviewControl("mode").querySelector(".active").id.slice("review-".length);
+  const time = mode === "time";
+  reviewControl("short").hidden = mode !== "rhythm";
+  reviewControl("parent").closest("label").hidden = !time;
   reviewChart?.destroy();
   reviewChart = null;
   reviewControl("level").hidden = !time;
@@ -1030,22 +1037,24 @@ function renderReview() {
   if (error) return empty(error);
   const summary = DailyReports.summarize(state.records, work.nodePath, range,
     { excludedTypes: new Set(), excludedWorkItems: new Set() });
-  if (!summary.byRecord.size) return empty("这段时间没有时间片");
-  const options = { mode: time ? "time" : "misc", level, notes: reviewControl("notes").checked,
+  if (!summary.byRecord.size && mode !== "follow") return empty("这段时间没有时间片");
+  const options = { mode, level, state, work, short: Number(reviewControl("short").value), notes: reviewControl("notes").checked,
     parentShare: reviewControl("parent").checked };
   reviewReport = DailyReview.build(summary, { ...options, detailId: reviewDetailId });
   const visible = id => !id || reviewReport.sections.some(s => s.rows.some(r => r.detailKey === id));
   if (!visible(reviewDetailId)) return clearReviewFilter();
+  if (!reviewReport.sections.length && !reviewReport.trend) return empty("暂无可复盘的工作项");
   const details = reviewReport.sections.find(s => s.details);
   reviewControl("notes").disabled = !details;
   reviewControl("export").disabled = false;
   const metrics = reviewReport.metrics.map(([label, value]) =>
-    `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("");
-  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey }, percentages) {
+    `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
+  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey, records, keepTrend }, percentages) {
     const highlight = subtotal || (title && !depth);
-    const active = detailKey === reviewDetailId;
+    const active = Boolean(detailKey) && detailKey === reviewDetailId;
     const branch = time && !task;
-    const tip = active ? "再次双击收起" : branch ? "双击展开此分支并查看每日趋势" : "双击查看每日趋势和时间片";
+    const tip = active ? "再次双击收起" : branch ? "双击展开此分支并查看每日趋势" :
+      keepTrend ? "双击查看当天时间片" : records?.length === 0 ? "双击查看每日趋势" : "双击查看每日趋势和时间片";
     const drill = detailKey ? `data-review-key="${escapeHtml(detailKey)}" tabindex="0" aria-current="${active}" title="${tip}"` : "";
     return `<tr ${drill} class="${highlight ? "review-total" : ""}">${cells.map((cell, i) => {
       const hint = i ? hints[i] : title && title + " · " + tip;
@@ -1055,14 +1064,14 @@ function renderReview() {
       return `<td${indent}${hint ? ` title="${escapeHtml(hint)}"` : ""}>${bar}${escapeHtml(cell)}</td>`;
     }).join("")}</tr>`;
   }
-  function table({ headers, rows, percentages = [] }) {
-    return `<table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+  function table({ headers, rows, percentages = [], tips = [] }) {
+    return `<table><thead><tr>${headers.map((h,i) => `<th${tips[i] ? ` title="${escapeHtml(tips[i])}"` : ""}>${escapeHtml(h)}</th>`).join("")}</tr></thead>
       <tbody>${rows.map(item => row(item, percentages)).join("")}</tbody></table>`;
   }
-  results.innerHTML = `<dl class="review-metrics" title="按有记录的日期计算日均；方向数不含未整理，项目数含上级项目，工作项数含系统项">${metrics}</dl>` +
-    (reviewDetailId ? `<section id="review-trend">
+  results.innerHTML = `<dl class="review-metrics" title="${escapeHtml(reviewReport.rule || "按有记录的日期计算日均；方向数不含未整理，项目数含上级项目，工作项数含系统项")}">${metrics}</dl>` +
+    (reviewReport.trend ? `<section id="review-trend">
       <div id="review-details">每日趋势 · ${escapeHtml(reviewReport.trend.name)}
-        <button type="button" class="icon-button" id="review-clear" title="收起" aria-label="收起"><i data-lucide="x"></i></button></div>
+        <button ${reviewDetailId ? "" : "hidden"} type="button" class="icon-button" id="review-clear" title="收起" aria-label="收起"><i data-lucide="x"></i></button></div>
       <div class="review-chart"><canvas id="review-chart" role="img"></canvas></div>
     </section>` : "") +
     reviewReport.sections.filter(s => !s.details).map(s =>
@@ -1072,7 +1081,7 @@ function renderReview() {
     active.insertAdjacentHTML("afterend", `<tr class="review-inline"><td colspan="${active.cells.length}">
       <div id="review-records">${table(details)}</div></td></tr>`);
   }
-  if (reviewDetailId) {
+  if (reviewReport.trend) {
     drawReviewTrend(reviewReport.trend);
     window.lucide?.createIcons();
     reviewControl("clear").onclick = clearReviewFilter;

@@ -666,6 +666,7 @@ button {
   margin-bottom: 14px;
   font-size: 14px;
 }
+.review-controls [hidden], #review-clear[hidden] { display: none; }
 .review-controls label { display: flex; align-items: center; gap: 5px; }
 .review-controls input[type=checkbox] { width: 15px; height: 15px; margin: 0; }
 .review-controls input[type=date], .review-controls select {
