@@ -45,7 +45,10 @@ const DailyReview = (() => {
       const selected = detailId && report.sections.flatMap(section => section.rows).find(row => row.detailKey === detailId);
       if (selected) {
         const name = selected.cells[0];
-        if (!selected.keepTrend) report.trend = dailyTrend(dates, byRecord, selected, name);
+        if (!selected.keepTrend) {
+          const title = mode === "rhythm" ? "时间片投入 · " + name : name;
+          report.trend = dailyTrend(dates, byRecord, selected, title);
+        }
         const rows = selected.records.map(record => {
           const path = options.work.nodePath(record.taskId).map(displayName);
           if (path.length === 1) path.unshift("未整理");

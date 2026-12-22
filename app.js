@@ -996,7 +996,7 @@ function drawReviewTrend({ points, name, labels }) {
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0,
           callback: i => points.length > 366 ? points[i].date : points[i].date.slice(5) } },
-        y: { min: 0, ticks: labels ? { precision: 0, maxTicksLimit: 5 } : { ...ticks, color: blue } },
+        y: { min: 0, ticks: labels ? { maxTicksLimit: 5 } : { ...ticks, color: blue } },
         percent: { display: !labels, position: "right", min: 0, max: percentMax, grid: { display: false },
           ticks: { ...ticks, color: teal, callback: n => n + "%" } },
       },

@@ -56,9 +56,13 @@ test("节奏切换短片阈值、查看当天和导出，切到跟进后不残�
   await page.click('[data-view="review"]');
   await page.click("#review-rhythm");
   const results = page.locator("#review-results");
-  assert.match(await results.innerText(), /每日趋势 · 工作切换/);
+  assert.match(await results.innerText(), /每日趋势 · 每小时切换次数/);
+  const rates = () => page.locator("#review-chart").evaluate(canvas =>
+    Chart.getChart(canvas).data.datasets.map(series => series.data.find(n => n !== null)));
+  assert.deepEqual(await rates(), [0.75, 0.75]);
   await page.selectOption("#review-short", "30");
   await results.getByRole("cell", { name: "≤ 30 分钟" }).dblclick();
+  assert.match(await results.innerText(), /时间片投入 · ≤ 30 分钟/);
   assert.equal(await page.locator("#review-records tbody tr").count(), 1);
   await page.check("#review-notes");
   await page.click("#review-export");
@@ -68,15 +72,18 @@ test("节奏切换短片阈值、查看当天和导出，切到跟进后不残�
   await page.click("#close-export-modal");
   await page.keyboard.press("Escape");
   await results.getByRole("cell", { name: today, exact: true }).dblclick();
+  assert.deepEqual(await rates(), [0.75, 0.75]);
   assert.equal(await page.locator("#review-records tbody tr").count(), 2);
   await page.click("#review-follow");
   assert.equal(await page.locator("#review-records").count(), 0);
-  assert.match(await results.innerText(), /规划与完成/);
+  assert.equal(await results.locator("#review-chart").count(), 0);
   await results.getByRole("cell", { name: "d / p / alpha", exact: true }).dblclick();
+  assert.ok(await page.isVisible("#review-chart"));
   assert.match(await page.innerText("#review-records"), /校验计划/);
   await page.click("#review-clear");
   await page.click("#review-export");
-  assert.match(await page.inputValue("#export-markdown"), /规划项数.*完成项数/);
+  assert.equal(await results.locator("#review-chart").count(), 0);
+  assert.doesNotMatch(await page.inputValue("#export-markdown"), /每日趋势|规划项数|当前仍完成/);
   await page.click("#close-export-modal");
 });
 

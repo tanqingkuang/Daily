@@ -34,7 +34,7 @@ test("节奏分开计算同项目、跨项目、相接同项以及跨日，空�
     entry("10:20", "11:20"),
   ];
   const report = activityReport("rhythm", activityNodes, records);
-  assert.deepEqual(report.trend.points.map(p => p.values), [[2,1], [null,null]]);
+  assert.deepEqual(report.trend.points.map(p => p.values), [[0.86,0.43], [null,null]]);
   assert.deepEqual(report.sections[0].rows.map(r => r.cells[1]), [1,2,1]);
   assert.deepEqual(report.sections[1].rows[0].cells, [day, "2h20min", 4, 1, 2, 1, "1h"]);
   const longer = activityReport("rhythm", activityNodes, [...records, entry("08:00", "09:00", next)], {},
@@ -62,7 +62,8 @@ test("跟进区分规划空白日、当前池与期内完成，去重逾期，�
     { kind: "task", id: "t", name: "常驻", taskType: "standing" }];
   const plans = { [day]: ["a","s"], [next]: ["b"] };
   const report = activityReport("follow", nodes, [{ ...entry("08:00","08:10", next), taskId: "a" }], plans);
-  assert.deepEqual(report.trend.points.map(p => p.values), [[2,0],[1,1]]);
+  assert.equal(report.trend, undefined);
+  assert.equal(report.sections.at(-1).name, "期内完成");
   assert.deepEqual(report.metrics.map(pair => pair[1]), [2,2,1,2,1,2,1]);
   const rows = report.sections.flatMap(s => s.rows);
   assert.equal(rows.find(r => r.detailKey === "pool:a").cells[2], 3);

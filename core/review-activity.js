@@ -42,9 +42,12 @@ const DailyActivity = (() => {
     }
     daily.sort((a,b) => b.date.localeCompare(a.date));
     const lookup = new Map(daily.map(d => [d.date, d]));
-    const trend = { name: "工作切换", labels: ["工作项切换", "其中跨项目"],
-      points: dates.map(date => ({ date, values: lookup.has(date)
-        ? [lookup.get(date).switches, lookup.get(date).projects] : [null, null] })) };
+    const trend = { name: "每小时切换次数", labels: ["工作项切换（次/小时）", "其中跨项目（次/小时）"],
+      points: dates.map(date => {
+        const day = lookup.get(date);
+        const hourly = count => Number((count * 60 / day.minutes).toFixed(2));
+        return { date, values: day?.minutes > 0 ? [hourly(day.switches), hourly(day.projects)] : [null, null] };
+      }) };
     const metrics = [["总工时", duration(total)], ["时间片", byRecord.size], ["短时间片", bands[0].records.length],
       ["工作项切换", sum(daily,"switches")], ["其中跨项目", sum(daily,"projects")],
       ["日均切换", (sum(daily,"switches") / daily.length).toFixed(1)],
@@ -63,22 +66,21 @@ const DailyActivity = (() => {
         rows: daily.map(d => ({ detailKey: "day:" + d.date, records: d.records, keepTrend: true,
           cells: [d.date, duration(d.minutes), d.records.length, d.shortCount, d.switches, d.projects, duration(d.longest)] })) },
     ];
-    const rule = "按起始日统计。同日相邻且不重叠的不同工作项计切换，直属项目变化计跨项目（含未整理），不等于打断。连续指同一工作项首尾相接的原始时长。日均按记录日计算。";
+    const rule = "按起始日统计。同日相邻且不重叠的不同工作项计切换，直属项目变化计跨项目（含未整理），不等于打断。每小时切换次数按当日分摊总工时折算。连续指同一工作项首尾相接的原始时长。日均按记录日计算。";
     return { metrics, sections, trend, rule };
   }
 
   function follow({ range, byRecord }, { state, work, today = todayString() }, dates, duration) {
     const inside = date => date >= range.start && date <= range.end;
-    const daily = new Map(dates.map(date => [date, { planned: new Set(), finished: 0 }]));
+    const period = new Set(dates);
     const plans = new Map();
     function plan(id, date) {
-      if (!daily.has(date)) return;
-      daily.get(date).planned.add(id);
+      if (!period.has(date)) return;
       if (!plans.has(id)) plans.set(id, new Set());
       plans.get(id).add(date);
     }
     for (const [date, ids] of Object.entries(state.plans)) {
-      if (daily.has(date) && Array.isArray(ids)) for (const id of ids) plan(id, date);
+      if (period.has(date) && Array.isArray(ids)) for (const id of ids) plan(id, date);
     }
     const plannedToday = new Set(work.plannedTasks(today).map(t => t.id));
     const stats = new Map();
@@ -124,7 +126,6 @@ const DailyActivity = (() => {
       if (node.booking) plan(id, node.booking.date);
       const completed = node.done && localDay(node.completedAt);
       if (completed && inside(completed)) {
-        daily.get(completed).finished++;
         done.push({ ...row, detailKey: "done:" + id, cells: [name, completed, plans.get(id)?.size || 0, duration(item.minutes)] });
       }
       if (node.done || work.archivedAncestor(node)) continue;
@@ -154,21 +155,17 @@ const DailyActivity = (() => {
         tips: ["今天未列入规划的在用待办，可能与期内规划重叠", "", "创建至今天数，不是入池时长；旧数据未知时显示横线",
           "截至今天最近一次记录，不限所选期间"],
         rows: pool.sort(byIdle) },
-      { name: "在用项目 · 含下级", headers: ["项目", "期内投入", "记录天数", "最近记录", "无记录天数"],
-        tips: ["按当前归属汇总，包括子项目", "", "", "截至今天最近一次记录", "从最近一次记录或创建日到今天，未知时显示横线"],
+      { name: "项目投入", headers: ["项目", "期内投入", "记录天数", "最近记录", "无记录天数"],
+        tips: ["仅列出未归档项目", "按当前归属汇总，包含子项目工时", "", "截至今天最近一次记录", "从最近一次记录或创建日到今天，未知时显示横线"],
         rows: projects.sort(byIdle) },
-      { name: "期内完成 · 当前仍完成", headers: ["工作项", "完成日期", "规划天", "期内投入"],
+      { name: "期内完成", headers: ["工作项", "完成日期", "规划天", "期内投入"],
         rows: done.sort((a,b) => b.cells[1].localeCompare(a.cells[1])) },
     ];
-    const trend = { name: "规划与完成", labels: ["规划项数", "完成项数"], points: dates.map(date => {
-      const day = daily.get(date);
-      return { date, values: [day.planned.size, day.finished] };
-    }) };
     const metrics = [["规划未结", planned.length], ["有空白规划日", missed], ["当前池中", pool.length],
       ["逾期（去重）", overdue], ["期内完成", done.length], ["在用项目", projects.length],
       ["零投入项目", projects.filter(p => !p.records.length).length]];
-    const rule = "当前状态截至 " + today + "，不是历史快照。期内规划与当前待办池可能重叠，逾期按两表去重。趋势按保留的规划日期（含日程）和完成日期分别计数。无记录按时间片起始日，项目从最近记录或创建日算至今天；不代表没有进展。";
-    return { metrics, sections: sections.filter(s => s.rows.length), trend, rule };
+    const rule = "当前状态截至 " + today + "，不是历史快照。期内规划与当前待办池可能重叠，逾期按两表去重。无记录按时间片起始日，项目从最近记录或创建日算至今天；不代表没有进展。";
+    return { metrics, sections: sections.filter(s => s.rows.length), rule };
   }
 
   return { rhythm, follow };
