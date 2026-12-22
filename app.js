@@ -957,11 +957,177 @@ function buildExportMarkdown() {
   return DailyReports.markdown(currentReport(false));
 }
 
+const reviewControl = name => document.getElementById("review-" + name);
+let reviewReport;
+let reviewDetailId = null;
+let reviewChart;
+
+function drawReviewTrend({ points, name }) {
+  const blue = "#2875ce", teal = "#008578";
+  const peak = points.reduce((max, day) => Math.max(max, day.percent ?? 0), 0);
+  const percentMax = [5, 10, 20, 40, 60, 80].find(limit => peak <= limit + 1e-9) ?? 100;
+  const ticks = { count: 5, autoSkip: false };
+  reviewChart = new Chart(reviewControl("chart"), {
+    type: "line",
+    data: {
+      labels: points.map(p => p.date),
+      datasets: [
+        { label: "投入（小时）", data: points.map(p => p.minutes / 60), borderColor: blue, backgroundColor: blue },
+        { label: "占当日总工时", data: points.map(p => p.percent), yAxisID: "percent",
+          borderColor: teal, backgroundColor: teal, borderDash: [5, 3] },
+      ],
+    },
+    options: {
+      animation: false, maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      elements: { line: { borderWidth: 2 }, point: { radius: points.length > 60 ? 1 : 3 } },
+      plugins: {
+        legend: { onClick: null, labels: { boxHeight: 2, boxWidth: 18 } },
+        tooltip: { callbacks: { label: ({ datasetIndex, dataIndex }) => {
+          const day = points[dataIndex];
+          return datasetIndex ? "占当日总工时：" + day.percent.toFixed(1) + "%" :
+            "投入：" + DailyTime.formatDetailedDuration(Math.round(day.minutes)) + (day.total ? "" : "（当日无记录）");
+        } } },
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0,
+          callback: i => points.length > 366 ? points[i].date : points[i].date.slice(5) } },
+        y: { min: 0, ticks: { ...ticks, color: blue } },
+        percent: { position: "right", min: 0, max: percentMax, grid: { display: false },
+          ticks: { ...ticks, color: teal, callback: n => n + "%" } },
+      },
+    },
+  });
+  reviewChart.canvas.setAttribute("aria-label", name + "每日投入和占当日总工时比例");
+}
+
+function setReviewPeriod() {
+  const period = reviewControl("period").value;
+  if (period === "custom") return;
+  const range = DailyTime.dateRange(period, document.querySelector("#timeline-date").value || todayString());
+  reviewControl("start").value = range.start;
+  reviewControl("end").value = range.end;
+}
+
+function renderReview() {
+  setReviewPeriod();
+  const level = reviewControl("level").value;
+  const time = reviewControl("time").classList.contains("active");
+  reviewChart?.destroy();
+  reviewChart = null;
+  reviewControl("level").hidden = !time;
+  reviewControl("notes").disabled = true;
+  reviewControl("parent").disabled = !time || (level === "direction" && !reviewDetailId);
+  const range = { start: reviewControl("start").value, end: reviewControl("end").value };
+  const results = reviewControl("results");
+  const empty = text => {
+    reviewDetailId = null;
+    reviewReport = null;
+    reviewControl("export").disabled = true;
+    results.innerHTML = `<p class="empty-state">${text}</p>`;
+  };
+  if (!range.start || !range.end || range.start > range.end) return empty("请选择有效的起止日期");
+  const summary = DailyReports.summarize(state.records, work.nodePath, range,
+    { excludedTypes: new Set(), excludedWorkItems: new Set() });
+  if (!summary.byRecord.size) return empty("这段时间没有时间片");
+  const options = { time, misc: !time, level, notes: reviewControl("notes").checked,
+    parentShare: reviewControl("parent").checked };
+  reviewReport = DailyReview.build(summary, { ...options, detailId: reviewDetailId });
+  const visible = id => !id || reviewReport.sections.some(s => s.rows.some(r => r.detailKey === id));
+  if (!visible(reviewDetailId)) return clearReviewFilter();
+  const details = reviewReport.sections.find(s => s.details);
+  reviewControl("notes").disabled = !details;
+  reviewControl("export").disabled = false;
+  const metrics = reviewReport.metrics.map(([label, value]) =>
+    `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("");
+  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey }, headers) {
+    const highlight = subtotal || (title && !depth);
+    const active = detailKey === reviewDetailId;
+    const branch = time && !task;
+    const tip = active ? "再次双击收起" : branch ? "双击展开此分支并查看每日趋势" : "双击查看每日趋势和时间片";
+    const drill = detailKey ? `data-review-key="${escapeHtml(detailKey)}" tabindex="0" aria-current="${active}" title="${tip}"` : "";
+    return `<tr ${drill} class="${highlight ? "review-total" : ""}">${cells.map((cell, i) => {
+      const hint = i ? hints[i] : title && title + " · " + tip;
+      const indent = i ? "" : ` style="padding-left:${10 + depth * 16}px"`;
+      const bar = headers[i].startsWith("占") && cell !== "—" ?
+        `<span class="review-bar"><i style="width:${cell}"></i></span>` : "";
+      return `<td${indent}${hint ? ` title="${escapeHtml(hint)}"` : ""}>${bar}${escapeHtml(cell)}</td>`;
+    }).join("")}</tr>`;
+  }
+  function table({ headers, rows }) {
+    return `<table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(item => row(item, headers)).join("")}</tbody></table>`;
+  }
+  results.innerHTML = `<dl class="review-metrics" title="按有记录的日期计算日均；方向数不含未整理，项目数含上级项目，工作项数含系统项">${metrics}</dl>` +
+    (reviewDetailId ? `<section id="review-trend">
+      <div id="review-details">每日趋势 · ${escapeHtml(reviewReport.trend.name)}
+        <button type="button" class="icon-button" id="review-clear" title="收起" aria-label="收起"><i data-lucide="x"></i></button></div>
+      <div class="review-chart"><canvas id="review-chart" role="img"></canvas></div>
+    </section>` : "") +
+    reviewReport.sections.filter(s => !s.details).map(s =>
+      `<section>${time ? "" : `<h3>${escapeHtml(s.name)}</h3>`}<div class="review-table">${table(s)}</div></section>`).join("");
+  if (details) {
+    const active = results.querySelector('[aria-current="true"]');
+    active.insertAdjacentHTML("afterend", `<tr class="review-inline"><td colspan="${active.cells.length}">
+      <div id="review-records">${table(details)}</div></td></tr>`);
+  }
+  if (reviewDetailId) {
+    drawReviewTrend(reviewReport.trend);
+    window.lucide?.createIcons();
+    reviewControl("clear").onclick = clearReviewFilter;
+  }
+}
+
+function clearReviewFilter() {
+  reviewDetailId = null;
+  renderReview();
+}
+
+function bindReview() {
+  reviewControl("mode").onclick = event => {
+    const button = event.target.closest("button");
+    if (!button || button.classList.contains("active")) return;
+    for (const item of reviewControl("mode").querySelectorAll("button")) {
+      item.classList.toggle("active", item === button);
+      item.setAttribute("aria-pressed", String(item === button));
+    }
+    clearReviewFilter();
+  };
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && reviewDetailId && reviewControl("view").classList.contains("active") &&
+        !document.querySelector("#export-modal.active, dialog[open]")) clearReviewFilter();
+  });
+  function filterDetails(event) {
+    const row = event.target.closest("[data-review-key]");
+    if (!row) return;
+    const id = row.dataset.reviewKey;
+    reviewDetailId = reviewDetailId === id ? null : id;
+    renderReview();
+    const next = reviewControl("results").querySelector(`[data-review-key="${CSS.escape(id)}"]`);
+    next?.focus({ preventScroll: true });
+    const trend = reviewControl("trend");
+    if (trend) next?.style.setProperty("scroll-margin-top", trend.offsetHeight + "px");
+    next?.scrollIntoView({ block: next.getBoundingClientRect().bottom + 150 > window.innerHeight ? "start" : "nearest" });
+  }
+  reviewControl("results").ondblclick = filterDetails;
+  reviewControl("results").onkeydown = event => {
+    if (event.key === "Enter") filterDetails(event);
+  };
+  reviewControl("period").title = "日、周、月、季度和年以时间管理选中日期为准";
+  reviewControl("view").onchange = ({ target }) => {
+    if (!["review-notes", "review-parent"].includes(target.id)) reviewDetailId = null;
+    if (target.type === "date") reviewControl("period").value = "custom";
+    renderReview();
+  };
+  reviewControl("export").onclick = () => openExportModal(DailyReview.markdown(reviewReport));
+}
+
 // 只在数据变化后首次打开对应页面时重建列表。
 const viewRenderers = {
   plan: renderPlan,
   timeline: renderTimeline,
   stats: renderStats,
+  review: renderReview,
   "work-items": renderWorkItems,
 };
 const dirtyViews = new Set();
@@ -996,6 +1162,7 @@ const VIEW_MOTTOS = {
   plan: "不积跬步无以至千里",
   timeline: "逝者如斯夫，不舍昼夜",
   stats: "未经反省的人生是不值得过的",
+  review: "知往鉴今，慎思明辨。",
 };
 
 let entryBaseline;
@@ -1067,10 +1234,12 @@ async function deleteRecord(id) {
   refreshUi({ recordsOnly: true });
 }
 
-function openExportModal() {
+function openExportModal(reviewText) {
   const modal = document.querySelector("#export-modal");
   const textarea = document.querySelector("#export-markdown");
-  textarea.value = buildExportMarkdown();
+  modal.querySelector(".modal-header p").textContent = reviewText ?
+    "按当前复盘范围、分析项和展示粒度生成。" : "按方向统计占比，按方向、项目和工作项组织时间片，并保留每条的时长。";
+  textarea.value = reviewText ?? buildExportMarkdown();
   document.querySelector("#copy-status").textContent = "可复制到汇报文档中继续调整。";
   modal.classList.add("active");
   modal.setAttribute("aria-hidden", "false");
@@ -2072,7 +2241,7 @@ function bindStatsControls() {
     }
     renderStats();
   });
-  document.querySelector("#export-report").addEventListener("click", openExportModal);
+  document.querySelector("#export-report").addEventListener("click", () => openExportModal());
   document.querySelector("#close-export-modal").addEventListener("click", closeExportModal);
   document.querySelector("#copy-export-markdown").addEventListener("click", async () => {
     const textarea = document.querySelector("#export-markdown");
@@ -2094,6 +2263,7 @@ function bindEvents() {
   bindTree();
   bindTimelineTree();
   bindStatsControls();
+  bindReview();
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
     if (!button || saving) return;

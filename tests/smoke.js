@@ -187,7 +187,7 @@ async function main() {
     }
 
     assert.deepStrictEqual(await page.locator(".nav-item").evaluateAll((items) => items.map((item) => item.dataset.view)),
-      ["work-items", "plan", "timeline", "stats"]);
+      ["work-items", "plan", "timeline", "stats", "review"]);
     assert.strictEqual(await page.locator(".nav-item.active").getAttribute("data-view"), "timeline");
     assert(await page.locator("#timeline-view").isVisible());
     assert(await page.locator("#entry-delete").isDisabled());
@@ -1256,6 +1256,8 @@ async function main() {
     const mini = autostartApp.windows().find(isMini) ||
       await autostartApp.waitForEvent("window", { predicate: isMini, timeout: 10000 });
     await mini.locator("#mini-ball").waitFor({ timeout: 10000 });
+    // 页面元素可见时，原生窗口可能还在等待 ready-to-show。
+    await mini.waitForFunction(() => document.visibilityState === "visible", null, { timeout: 10000 });
     assert.strictEqual(await autostartApp.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length), 1);
   } finally {

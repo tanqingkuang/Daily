@@ -80,6 +80,7 @@ const DailyTime = (() => {
       return { start: formatDate(start), end: formatDate(end) };
     }
 
+    if (range === "year") return { start: date.slice(0, 4) + "-01-01", end: date.slice(0, 4) + "-12-31" };
     const quarterStartMonth = Math.floor(baseDate.getMonth() / 3) * 3;
     const start = new Date(baseDate.getFullYear(), quarterStartMonth, 1);
     const end = new Date(baseDate.getFullYear(), quarterStartMonth + 3, 0);

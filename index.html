@@ -9,6 +9,8 @@
     <script src="./core/time.js" defer></script>
     <script src="./core/work.js" defer></script>
     <script src="./core/reports.js" defer></script>
+    <script src="./node_modules/chart.js/dist/chart.umd.js" defer></script>
+    <script src="./core/review.js" defer></script>
     <script src="./core/storage.js" defer></script>
     <script src="./app.js" defer></script>
   </head>
@@ -47,6 +49,10 @@
           <button class="nav-item" type="button" data-view="stats">
             <i data-lucide="chart-no-axes-column"></i>
             <span>统计分析</span>
+          </button>
+          <button class="nav-item" type="button" data-view="review">
+            <i data-lucide="square-pen"></i>
+            <span>时间复盘</span>
           </button>
         </nav>
 
@@ -296,6 +302,34 @@
           </div>
         </section>
 
+        <section class="view" id="review-view" aria-label="时间复盘">
+          <div class="review-controls">
+            <select id="review-period" aria-label="复盘周期">
+              <option value="day">日</option><option value="week" selected>周</option>
+              <option value="month">月</option><option value="quarter">季度</option>
+              <option value="year">年</option><option value="custom">自定义</option>
+            </select>
+            <input type="date" aria-label="复盘开始日期" id="review-start" />
+            至
+            <input type="date" aria-label="复盘结束日期" id="review-end" />
+            <button class="primary-button" type="button" id="review-export" title="按当前选项导出 Markdown">
+              <i data-lucide="download"></i>导出
+            </button>
+          </div>
+          <div class="review-controls">
+            <div class="segmented" role="group" aria-label="分析视图" id="review-mode">
+              <button type="button" id="review-time" class="active" aria-pressed="true">时间分配</button>
+              <button type="button" id="review-misc" aria-pressed="false">零碎工作</button>
+            </div>
+            <select id="review-level" aria-label="默认展开层级" title="默认展开层级，双击方向或项目可单独展开">
+              <option value="direction">方向</option><option value="project">项目</option>
+              <option value="task" selected>工作项</option>
+            </select>
+            <label><input type="checkbox" id="review-parent" checked />占上级工时</label>
+            <label title="查看时间片明细时可选"><input type="checkbox" id="review-notes" disabled />备注</label>
+          </div>
+          <div id="review-results"></div>
+        </section>
       </main>
     </div>
 

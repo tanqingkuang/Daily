@@ -48,6 +48,170 @@ async function moveEditedRecord(note) {
   assert.equal(JSON.parse(fs.readFileSync(file)).records[0].taskId, "alpha");
 }
 
+test("每日趋势按峰值分档，左右轴从零开始且刻度对齐", async () => {
+  for (const [minutes, ceiling] of [[4, 5], [5, 5], [6, 10], [11, 20], [21, 40], [41, 60], [61, 80], [81, 100], [100, 100]]) {
+    const split = new Date(Date.UTC(2026, 0, 1, 9, minutes)).toISOString().slice(11, 16);
+    const records = [{ ...data.records[0], end: split }];
+    if (minutes < 100) records.push({ ...data.records[0], id: "other", taskId: "alpha", start: split, end: "10:40" });
+    await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
+    await page.reload();
+    await page.click('[data-view="review"]');
+    await page.getByRole("cell", { name: "beta", exact: true }).dblclick();
+    const axes = await page.locator("#review-chart").evaluate(canvas => {
+      const { y, percent } = Chart.getChart(canvas).scales;
+      const positions = axis => axis.ticks.map((_, i) => Math.round(axis.getPixelForTick(i)));
+      return [y.min, percent.min, percent.max, positions(y), positions(percent)];
+    });
+    assert.deepEqual(axes.slice(0, 3), [0, 0, ceiling]);
+    assert.deepEqual(axes[3], axes[4]);
+  }
+});
+
+test("时间复盘切换粒度、导出及无数据范围，不改变时间片", async () => {
+  const original = fs.readFileSync(file, "utf8");
+  await page.click('.nav-item[data-view="review"]');
+  await page.selectOption("#review-period", "year");
+  assert.equal(await page.inputValue("#review-start"), today.slice(0, 4) + "-01-01");
+  assert.doesNotMatch(await page.innerText("#review-results"), /会议/);
+  await page.getByRole("cell", { name: "beta", exact: true }).dblclick();
+  await page.uncheck("#review-parent");
+  await page.check("#review-notes");
+  await page.click("#review-export");
+  assert.doesNotMatch(await page.inputValue("#export-markdown"), /占上级工时/);
+  assert.match(await page.inputValue("#export-markdown"), /备注[\s\S]*会议/);
+  await page.click("#close-export-modal");
+  await page.click("#review-misc");
+  assert.doesNotMatch(await page.innerText("#review-results"), /会议/);
+  await page.fill("#review-end", "2000-01-01");
+  assert.ok(await page.isDisabled("#review-export"));
+  await page.fill("#review-start", "2000-01-01");
+  assert.match(await page.innerText("#review-results"), /没有时间片/);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+});
+
+test("零碎工作可单看项目、未整理或全部，时间片与导出同步筛选", async () => {
+  const misc = { ...data.nodes.at(-1), id: "misc", parentId: "p", taskType: "standing", systemRole: "misc", name: "零碎工作" };
+  const records = [...data.records, { ...data.records[0], id: "m", taskId: "misc", content: "项目答疑" },
+    { ...data.records[0], id: "u", taskId: "task-temp", content: "临时协调" }];
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, nodes: [...data.nodes, misc], records });
+  await page.reload();
+  await page.click('[data-view="review"]');
+  await page.click("#review-misc");
+  assert.ok(await page.isHidden("#review-level"));
+  assert.equal(await page.locator("#review-view select").count(), 2);
+  const text = () => page.innerText("#review-results");
+  assert.doesNotMatch(await text(), /独立工作项/);
+  await page.getByRole("cell", { name: "d / p", exact: true }).dblclick();
+  assert.match(await text(), /项目答疑/);
+  assert.doesNotMatch(await text(), /临时协调|会议/);
+  await page.click("#review-export");
+  assert.doesNotMatch(await page.inputValue("#export-markdown"), /临时协调|会议/);
+  await page.click("#close-export-modal");
+  const loose = page.getByRole("cell", { name: "未整理下的零碎工作" });
+  await loose.dblclick();
+  assert.match(await text(), /临时协调/);
+  assert.doesNotMatch(await text(), /项目答疑/);
+  await loose.dblclick();
+  assert.doesNotMatch(await text(), /项目答疑|临时协调|会议/);
+});
+
+test("直接双击工作项和经项目进入结果相同，保留同级项目行并允许切换", async () => {
+  const nodes = [...data.nodes, { ...data.nodes[2], id: "q", name: "教材编写" },
+    { ...data.nodes[3], id: "align", name: "工作对齐", parentId: "q" }];
+  const records = [...data.records, ...["alpha", "align"].map(id =>
+    ({ ...data.records[0], id, taskId: id, content: id + "明细" }))];
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, nodes, records });
+  await page.reload();
+  await page.click('[data-view="review"]');
+  const results = page.locator("#review-results");
+  const select = name => results.getByRole("cell", { name, exact: true }).dblclick();
+  const initial = await results.innerText();
+  await select("alpha");
+  const direct = await results.innerText();
+  assert.match(direct, /教材编写/);
+  assert.match(direct, /alpha明细/);
+  assert.doesNotMatch(direct, /工作对齐|beta/);
+  await select("alpha");
+  assert.equal(await results.innerText(), initial);
+  await select("p");
+  await select("alpha");
+  assert.equal(await results.innerText(), direct);
+  await select("教材编写");
+  assert.match(await results.innerText(), /工作对齐/);
+  assert.doesNotMatch(await results.innerText(), /alpha/);
+  await page.keyboard.press("Escape");
+  assert.equal(await results.innerText(), initial);
+});
+
+test("双击项目零碎行只筛选直属明细，切换和取消不改变范围、粒度及汇总", async () => {
+  const child = { ...data.nodes[2], id: "q", name: "子项目", parentId: "p" };
+  const tasks = ["p", "q"].map(parentId => ({ ...data.nodes.at(-1), id: "misc-" + parentId,
+    parentId, taskType: "standing", systemRole: "misc", name: "零碎工作" }));
+  const records = [...data.records, ...tasks.map(t => ({ ...data.records[0], id: t.id, taskId: t.id, content: "内容" + t.id }))];
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, nodes: [...data.nodes, child, ...tasks], records });
+  await page.reload();
+  await page.click('[data-view="review"]');
+  const results = page.locator("#review-results");
+  const detail = results.locator("#review-records tbody");
+  const cell = name => results.getByRole("cell", { name, exact: true }).first();
+  assert.equal(await results.getByRole("heading", { name: "项目内零碎工作" }).count(), 0);
+  assert.equal(await page.locator("#review-level option").count(), 3);
+  await page.selectOption("#review-level", "direction");
+  assert.equal(await cell("p").count(), 0);
+  await cell("d").dblclick();
+  assert.equal(await detail.count(), 0);
+  assert.ok(await page.isVisible("#review-chart"));
+  assert.equal(await results.locator(".review-metrics + #review-trend + section .review-table").count(), 1);
+  assert.equal(await results.getByRole("heading", { name: "时间分配" }).count(), 0);
+  assert.equal(await cell("beta").count(), 0);
+  await cell("p").dblclick();
+  assert.equal(await detail.count(), 0);
+  await cell("子项目").dblclick();
+  await results.locator('[data-review-key="node:misc-q"]').dblclick();
+  assert.equal(await results.locator('[data-review-key="node:misc-q"] + tr #review-records').count(), 1);
+  assert.equal(await results.locator("#review-trend #review-chart").count(), 1);
+  await page.click(".review-metrics");
+  assert.match(await detail.innerText(), /内容misc-q/);
+  await page.keyboard.press("Escape");
+  assert.equal(await detail.count(), 0);
+  await cell("未整理").dblclick();
+  assert.equal(await cell("p").count(), 0);
+  assert.equal(await detail.count(), 0);
+  await cell("beta").dblclick();
+  assert.match(await detail.innerText(), /会议/);
+  await page.click("#review-clear");
+  assert.equal(await detail.count(), 0);
+  await page.selectOption("#review-level", "task");
+  assert.equal(await page.locator("#review-chart").count(), 0);
+  await cell("beta").dblclick();
+  assert.match(await detail.innerText(), /会议/);
+  await page.click("#review-misc");
+  assert.equal(await detail.count(), 0);
+  assert.equal(await results.getByRole("heading", { name: "时间分配" }).count(), 0);
+  const parent = page.getByRole("cell", { name: "d / p", exact: true });
+  const sub = page.getByRole("cell", { name: "d / p / 子项目", exact: true });
+  const summary = page.locator("#review-results table").first();
+  const before = await summary.innerText();
+  await parent.dblclick();
+  assert.match(await page.innerText("#review-results"), /内容misc-p/);
+  assert.doesNotMatch(await page.innerText("#review-results"), /内容misc-q|会议/);
+  await sub.dblclick();
+  assert.match(await page.innerText("#review-results"), /内容misc-q/);
+  assert.doesNotMatch(await page.innerText("#review-results"), /内容misc-p/);
+  assert.equal(await summary.innerText(), before);
+  assert.equal(await page.inputValue("#review-level"), "task");
+  await sub.dblclick();
+  assert.doesNotMatch(await page.innerText("#review-results"), /内容misc/);
+  await parent.dblclick();
+  await page.click("#review-export");
+  assert.doesNotMatch(await page.inputValue("#export-markdown"), /内容misc-q|会议/);
+  await page.click("#close-export-modal");
+  await parent.dblclick();
+  assert.doesNotMatch(await page.innerText("#review-results"), /会议/);
+  await page.click("#review-time");
+  assert.doesNotMatch(await page.innerText("#review-results"), /会议/);
+});
+
 test("编辑中的记录拖动保存后直接换日不提示", async () => {
   await moveEditedRecord();
   await page.click('#date-nav [data-step="1"]');

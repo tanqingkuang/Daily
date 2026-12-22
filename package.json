@@ -52,6 +52,7 @@
     "playwright": "^1.60.0"
   },
   "dependencies": {
+    "chart.js": "4.4.9",
     "marked": "18.0.11"
   }
 }

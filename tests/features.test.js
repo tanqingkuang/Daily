@@ -6,6 +6,46 @@ const { create, shortPath } = require("../core/work");
 const day = "2024-12-31";
 const next = "2025-01-01";
 
+test("复盘按直属项目区分两类零碎工作，分摊并行时长，不重复累计父项目", () => {
+  const review = require("../core/review");
+  const work = require("../core/work");
+  const records = [
+    { ...entry("09:00", "10:00"), taskId: "a", content: "独立项" },
+    { ...entry("09:30", "10:30"), taskId: "m", content: "答疑", note: "甲|乙" },
+    { ...entry("10:30", "11:00"), content: "临时讨论" },
+  ];
+  const tree = work.create({ nodes: [
+    require("../migrate").TEMP_TASK,
+    { id: "d", kind: "direction", name: "研发" },
+    { id: "p", kind: "project", name: "工具", parentId: "d" },
+    { id: "q", kind: "project", name: "编辑器", parentId: "p" },
+    { id: "a", kind: "task", name: "零碎工作", parentId: "q" },
+    { id: "m", kind: "task", name: "零碎工作", parentId: "q", systemRole: "misc" },
+  ] });
+  const report = require("../core/reports").summarize(records, tree.nodePath, { start: day, end: day },
+    { excludedTypes: new Set(), excludedWorkItems: new Set() });
+  const options = { time: true, misc: true, level: "task", detailId: "node:m", notes: true };
+  const md = review.markdown(review.build(report, options));
+  const focused = review.build({ ...report, range: { start: day, end: next } }, options);
+  assert.deepEqual(focused.trend.points, [
+    { date: day, total: 120, minutes: 45, percent: 37.5 },
+    { date: next, total: 0, minutes: 0, percent: null },
+  ]);
+  assert.ok(md.includes("总工时：2h"));
+  assert.ok(md.includes("零碎工作合计 | 1h15min | 62.5% | 2 | 38min"));
+  assert.ok(md.includes("研发 / 工具 / 编辑器 | 1h30min | 45min | 50.0%"));
+  assert.ok(md.includes("编辑器 / 零碎工作 | 45min | 37.5% | 50.0%"));
+  assert.ok(md.includes("甲&#124;乙"));
+  const onlyMisc = review.markdown(review.build(report, { ...options, time: false, notes: false }));
+  assert.doesNotMatch(onlyMisc, /独立项|独立工作项|甲|时间分配/);
+  const scoped = review.markdown(review.build(report, { ...options, detailId: "node:m" }));
+  assert.match(scoped, /答疑/);
+  assert.doesNotMatch(scoped, /临时讨论/);
+  const loose = review.markdown(review.build(report, { ...options, time: false, detailId: "node:task-temp" }));
+  assert.match(loose, /临时讨论/);
+  assert.doesNotMatch(loose, /答疑/);
+});
+
 test("合并工作项转移时间片、清除预约标记，并更新各日计划", () => {
   const source = { kind: "task", id: "source", name: "原工作项", done: true };
   const target = { kind: "task", id: "target" };
