@@ -26,6 +26,7 @@ before(async () => {
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(5000);
+  await page.waitForSelector(".app-shell:not([inert]) #entry-form");
   block = page.locator('[data-record-id="r"] .calendar-edit');
   project = page.locator('summary[data-project-id="p"]');
 });
@@ -206,12 +207,70 @@ test("多项目只在时间线内横向滚动，不遮挡工作树和保存按�
   assert.ok(bounds.left > 0);
 });
 
-test("工作树右键合并未整理工作项并保存时间片归属", async () => {
+async function requestMerge() {
   await page.click('.nav-item[data-view="work-items"]');
   await page.locator('#work-map [data-node="beta"]').click({ button: "right" });
   await page.locator("#tree-menu").getByRole("button", { name: "合并到…" }).click();
   await page.selectOption("#merge-dialog select", "alpha");
   await page.click('#merge-dialog [value="ok"]');
+  await page.locator("#message-dialog").waitFor();
+}
+
+test("合并只确认一次：取消保留编辑，确认后退出编辑并保留合并来源", async () => {
+  await block.click();
+  const note = page.locator('#entry-form [name="note"]');
+  await note.fill("未保存的修改");
+  await requestMerge();
+  assert.match(await page.innerText("#message-dialog"), /放弃.*未保存/);
+  await page.click('#message-dialog [value="cancel"]');
+  await page.click('.nav-item[data-view="timeline"]');
+  assert.equal(await note.inputValue(), "未保存的修改");
+  assert.equal(JSON.parse(fs.readFileSync(file)).records[0].taskId, "beta");
+  await requestMerge();
+  await page.click('#message-dialog [value="ok"]');
+  await page.locator('#work-map [data-node="beta"]').waitFor({ state: "detached" });
+  await page.click('.nav-item[data-view="timeline"]');
+  assert.equal(await page.innerText("#entry-title"), "新增时间片");
+  assert.equal(await note.inputValue(), "");
+  await block.click();
+  assert.equal(await note.inputValue(), "beta");
+});
+
+test("调整今日计划保留新增草稿，完成无关工作项需确认，取消不改变完成状态", async () => {
+  await page.click('#date-nav [data-step="-1"]');
+  const date = await page.inputValue("#timeline-date");
+  const content = page.locator('#entry-form [name="content"]');
+  await content.fill("草稿");
+  await page.click('.nav-item[data-view="plan"]');
+  await page.click('#plan-pool [data-node="alpha"] [data-action="plan-add"]');
+  const check = page.locator('#plan-list [data-node="alpha"] input');
+  await check.click();
+  await page.click('#message-dialog [value="cancel"]');
+  await page.waitForSelector('#plan-list [data-node="alpha"] input:not(:checked)');
+  assert.equal(await check.isChecked(), false);
+  assert.equal(await content.inputValue(), "草稿");
+  await check.click();
+  await page.click('#message-dialog [value="ok"]');
+  await page.getByText("今日完成（1）").waitFor();
+  await page.click('.nav-item[data-view="timeline"]');
+  assert.equal(await content.inputValue(), "");
+  assert.equal(await page.inputValue("#timeline-date"), date);
+});
+
+test("仅修改已有时间片日期也需确认，取消后保留日期和编辑状态", async () => {
+  await block.click();
+  const date = page.locator('#entry-form [name="date"]');
+  await date.fill("2020-01-03");
+  await requestMerge();
+  assert.match(await page.innerText("#message-dialog"), /放弃.*未保存/);
+  await page.click('#message-dialog [value="cancel"]');
+  await page.click('.nav-item[data-view="timeline"]');
+  assert.equal(await date.inputValue(), "2020-01-03");
+  assert.equal(await page.inputValue('#entry-form [name="recordId"]'), "r");
+});
+
+test("工作树右键合并未整理工作项并保存时间片归属", async () => {
+  await requestMerge();
   await page.click('#message-dialog [value="ok"]');
   await page.locator('#work-map [data-node="beta"]').waitFor({ state: "detached" });
   const saved = JSON.parse(fs.readFileSync(file));

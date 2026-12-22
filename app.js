@@ -1008,6 +1008,12 @@ function entrySnapshot() {
   };
 }
 
+function entryModified() {
+  const fields = document.querySelector("#entry-form").elements;
+  if (fields.recordId.value && fields.date.value !== document.querySelector("#timeline-date").value) return true;
+  return Object.entries(entrySnapshot()).some(([key, value]) => value !== entryBaseline[key]);
+}
+
 function resetEntryForm(defaultStart) {
   const form = document.querySelector("#entry-form");
   form.reset();
@@ -1236,9 +1242,7 @@ function bindDateNavigation(form, date) {
   });
   async function navigateTo(day) {
     if (!day || day === date.value || saving || loading) return;
-    const editingNewDate = form.elements.recordId.value && form.elements.date.value !== date.value;
-    const modified = Object.entries(entrySnapshot()).some(([key, value]) => value !== entryBaseline[key]);
-    if ((editingNewDate || modified) &&
+    if (entryModified() &&
         !(await showMessage("切换日期会放弃尚未保存的修改，继续吗？", true))) return;
     date.value = day;
     resetEntryForm();
@@ -1428,9 +1432,7 @@ const PLAN_GROUP_OPEN_LIMIT = 12;
 const planGroupOpen = new Map();
 
 async function savePlan(date, ids, changes = {}) {
-  if (!(await saveChanges({ ...changes, plans: { ...state.plans, [date]: ids } }))) return false;
-  refreshUi();
-  return true;
+  return saveWorkChanges({ ...changes, plans: { ...state.plans, [date]: ids } });
 }
 
 async function carryOverPlan() {
@@ -1544,12 +1546,21 @@ function bindPlan(editTask, changeCompletion, saveNodes) {
   bindPlanCreation(view, saveNodes);
 }
 
-async function saveNodes(nodes) {
-  if (await saveChanges({ nodes })) {
-    refreshUi();
-    return true;
+// 工作树变更使时间片编辑上下文失效；单纯调整计划和直接录入时间片不受影响。
+async function saveWorkChanges(changes, confirmation = "", title = "") {
+  if (saving || loading) return false;
+  if (changes.nodes && entryModified()) {
+    confirmation += "继续操作将放弃时间片中尚未保存的修改，是否继续？";
   }
-  return false;
+  if (confirmation && !(await showMessage(confirmation, true, { title }))) return false;
+  if (!(await saveChanges(changes))) return false;
+  if (changes.nodes) resetEntryForm();
+  refreshUi({ recordsOnly: Boolean(changes.nodes) });
+  return true;
+}
+
+function saveNodes(nodes, confirmation) {
+  return saveWorkChanges({ nodes }, confirmation);
 }
 
 async function changeCompletion(event) {
@@ -1563,10 +1574,7 @@ async function changeCompletion(event) {
 
 async function setCompletion(node, done) {
   const changes = work.completion(node, done);
-  if (!changes) return false;
-  if (!await saveChanges(changes)) return false;
-  refreshUi();
-  return true;
+  return changes ? saveWorkChanges(changes) : false;
 }
 
 function bindTaskDeadline(taskForm) {
@@ -1665,8 +1673,9 @@ function bindTaskEditor() {
 
   cancelBooking.onclick = async () => {
     const node = work.getNode(taskId);
-    if (!node?.booking || !(await showMessage("取消预约并归档此日程？已有时间片将保留。", true))) return;
-    if (await saveNodes(state.nodes.map((item) => item === node ? { ...node, archived: true } : item))) taskDialog.close();
+    if (!node?.booking) return;
+    if (await saveNodes(state.nodes.map((item) => item === node ? { ...node, archived: true } : item),
+      "取消预约并归档此日程？已有时间片将保留。")) taskDialog.close();
   };
   document.querySelector("#cancel-task-edit").onclick = () => taskDialog.close();
   taskForm.addEventListener("submit", async (event) => {
@@ -1681,11 +1690,8 @@ function bindTaskEditor() {
       description: fields.description.value.trim(),
     }, todayString());
     if (error) return showMessage(error);
-    if (converted && !(await showMessage("转换类型将清除不适用的属性和当前完成状态，保留历史时间片。继续吗？", true))) return;
-    if (await saveChanges(changes)) {
-      refreshUi();
-      taskDialog.close();
-    }
+    const confirmation = converted ? "转换类型将清除不适用的属性和当前完成状态，保留历史时间片。继续吗？" : "";
+    if (await saveWorkChanges(changes, confirmation)) taskDialog.close();
   });
   return editTask;
 }
@@ -1729,9 +1735,8 @@ function bindNodeEditor(editTask) {
     }
     const updated = { ...draft, name };
     if (draft.kind === "project") updated.description = form.elements.description.value.trim();
-    dialog.close();
-    await saveNodes(work.getNode(draft.id) ? state.nodes.map((node) => node.id === draft.id ? updated : node) :
-      [...state.nodes, updated]);
+    if (await saveNodes(work.getNode(draft.id) ? state.nodes.map((node) => node.id === draft.id ? updated : node) :
+      [...state.nodes, updated])) dialog.close();
   });
   document.querySelector("#cancel-tree-edit").addEventListener("click", () => dialog.close());
   document.querySelector("#add-direction").addEventListener("click", () => edit(null, "direction", null));
@@ -1816,33 +1821,17 @@ async function deleteTreeNode(node) {
     await showMessage("此节点还有子节点或时间片，无法删除。");
     return;
   }
-  if (await showMessage("确认删除这个节点？", true)) {
-    await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)));
-  }
+  await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)), "确认删除这个节点？");
 }
 
 async function confirmTaskMerge(source, target) {
   if (!work.canMergeTask(source, target)) return;
   const records = state.records.filter(record => record.taskId === source.id);
   const duration = formatReportDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0));
-  if (await showMessage(`将把 ${records.length} 条时间片、共 ${duration} 转到「${shortPath(labelPath(target.id))}」，并删除「${shortPath(labelPath(source.id))}」。`, true,
-    { title: `${pathLabel(source.id)} → ${pathLabel(target.id)}` })) {
-    const { changes } = work.mergeTask(work.getNode(source.id), work.getNode(target.id));
-    const previousRecords = state.records;
-    if (changes && await saveChanges(changes)) {
-      const { recordId, taskId, note } = document.querySelector("#entry-form").elements;
-      const editingMerged = recordId.value &&
-        previousRecords.some(record => record.id === recordId.value && record.taskId === source.id);
-      if (editingMerged) {
-        entryBaseline.taskId = target.id;
-        const mergedNote = state.records.find(record => record.id === recordId.value).note;
-        if (note.value === entryBaseline.note) note.value = mergedNote;
-        entryBaseline.note = mergedNote;
-      }
-      renderEntryTasks(editingMerged || (!recordId.value && taskId.value === source.id) ? target.id : undefined);
-      refreshUi({ recordsOnly: true });
-    }
-  }
+  const { changes } = work.mergeTask(source, target);
+  if (changes) await saveWorkChanges(changes,
+    `将把 ${records.length} 条时间片、共 ${duration} 转到「${shortPath(labelPath(target.id))}」，并删除「${shortPath(labelPath(source.id))}」。`,
+    `${pathLabel(source.id)} → ${pathLabel(target.id)}`);
 }
 
 function chooseMergeTarget(source) {

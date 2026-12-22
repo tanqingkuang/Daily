@@ -425,6 +425,8 @@ async function main() {
     await selectTreeTask(page, "work-smoke-001");
     await switchView(page, "work-items");
     await treeAction(toolRow, "归档");
+    await dialog.getByText(/放弃.*未保存/).waitFor();
+    await dialog.locator('[value="ok"]').click();
     await page.locator(".tree-archive summary").waitFor();
     assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).nodes.find((node) => node.id === "tool").archived, true);
 
@@ -842,6 +844,8 @@ async function main() {
     const rightInput = page.getByRole("textbox", { name: "新建并加入今日规划" });
     await rightInput.fill("新建规划项");
     await rightInput.press("Enter");
+    await dialog.getByText(/放弃.*未保存/).waitFor();
+    await dialog.locator('[value="ok"]').click();
     await list.getByText("未整理 / 新建规划项", { exact: true }).waitFor();
     const created = readPlanData().nodes.find((node) => node.name === "新建规划项");
     assert.strictEqual(created.parentId, null);
@@ -1144,7 +1148,8 @@ async function main() {
     await switchView(page, "plan");
     await history.locator("select").selectOption({ label: "全部" });
     assert.deepEqual(await historyIds(), ["old", "done"]);
-    await history.getByRole("checkbox", { name: "取消完成：八天前完成" }).uncheck();
+    await history.getByRole("checkbox", { name: "取消完成：八天前完成", checked: true }).click();
+    await list.locator('[data-node="old"] input:not(:checked)').waitFor();
     await page.waitForFunction(() => {
       const old = state.nodes.find(n => n.id === "old");
       return !old.done && !old.completedAt;
