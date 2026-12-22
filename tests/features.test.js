@@ -44,6 +44,18 @@ test("节奏分开计算同项目、跨项目、相接同项以及跨日，空�
   assert.equal(longer.trend.points[1].percent, 0);
 });
 
+test("并行工作项同时结束时不推断切换，结果与录入顺序无关", () => {
+  const a = { ...entry("09:00", "10:00"), taskId: "a" };
+  const b = { ...a, taskId: "b" };
+  const tail = { ...entry("10:00", "10:30"), taskId: "a" };
+  const head = { ...entry("08:30", "09:00"), taskId: "a" };
+  for (const records of [[head,a,b,tail], [head,b,a,tail]]) {
+    const report = activityReport("rhythm", activityNodes, records);
+    assert.deepEqual(report.trend.points[0].values, [0,0]);
+    assert.equal(report.sections[1].rows[0].cells.at(-1), "1h");
+  }
+});
+
 test("节奏按原始片长分组，重叠不计切换，分摊投入不重复", () => {
   const report = activityReport("rhythm", activityNodes, [
     { ...entry("09:00", "10:00"), taskId: "a" }, entry("09:20", "09:30")]);

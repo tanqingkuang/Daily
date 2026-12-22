@@ -25,15 +25,18 @@ const DailyActivity = (() => {
       records.sort((a,b) => a.start.localeCompare(b.start) || recordEndMinute(a) - recordEndMinute(b));
       let switches = 0, projects = 0, longest = 0, run = 0, end = -1, previous;
       // 只对同日不重叠的相邻记录计切换，重叠区间不推测任务执行顺序。
-      for (const r of records) {
+      for (const [i, r] of records.entries()) {
         const start = timeMinute(r.start);
-        if (previous && start >= end && previous.taskId !== r.taskId) {
+        // 同时开始或同时结束时，没有唯一的切换对象，也不能拼接连续投入。
+        const uniqueStart = records[i + 1]?.start !== r.start && records[i - 1]?.start !== r.start;
+        const adjacent = uniqueStart && previous && start >= end;
+        if (adjacent && previous.taskId !== r.taskId) {
           switches++;
           if (work.getNode(previous.taskId)?.parentId !== work.getNode(r.taskId)?.parentId) projects++;
         }
-        run = start === end && previous?.taskId === r.taskId ? run + recordMinutes(r) : recordMinutes(r);
+        run = adjacent && start === end && previous.taskId === r.taskId ? run + recordMinutes(r) : recordMinutes(r);
         longest = Math.max(longest, run);
-        previous = recordEndMinute(r) >= end ? r : null;
+        previous = recordEndMinute(r) > end ? r : null;
         end = Math.max(end, recordEndMinute(r));
       }
       daily.push({ date, records, switches, projects, longest,
