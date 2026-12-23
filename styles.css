@@ -633,6 +633,10 @@ button {
 }
 
 
+.review-tabs { display: flex; gap: 24px; margin-bottom: 12px; border-bottom: 1px solid var(--line, #dbe3ec); }
+.review-tabs button { padding: 6px 2px 8px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  background: none; color: var(--muted, #6b7785); font-size: 15px; cursor: pointer; }
+.review-tabs button.active { border-bottom-color: var(--accent, #2875ce); color: var(--text, #17212b); font-weight: 600; }
 .review-controls {
   display: flex;
   flex-wrap: wrap;

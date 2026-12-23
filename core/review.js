@@ -1,5 +1,6 @@
 const DailyReview = (() => {
   const { isSystemTask, displayName } = typeof module !== "undefined" ? require("./work") : DailyWork;
+  const projectReview = typeof module !== "undefined" ? require("./review-project") : DailyProjectReview;
   const activity = typeof module !== "undefined" ? require("./review-activity") : DailyActivity;
   const { byMinutes } = typeof module !== "undefined" ? require("./reports") : DailyReports;
   const { recordEndLabel, formatDetailedDuration } = typeof module !== "undefined" ? require("./time") : DailyTime;
@@ -7,10 +8,10 @@ const DailyReview = (() => {
   const duration = minutes => minutes > 0 && minutes < 0.5 ? "<1min" : formatDetailedDuration(Math.round(minutes));
   const share = (minutes, base) => base ? (minutes * 100 / base).toFixed(1) + "%" : "—";
 
-  function rangeError({ start, end }) {
+  function rangeError({ start, end }, fullProject = false) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
         !Number.isFinite(Date.parse(end) - Date.parse(start)) || start > end) return "请选择有效的起止日期";
-    return Date.parse(end) - Date.parse(start) >= 3660 * 86400000 ? "单次复盘最多 3660 天，请缩短日期范围" : "";
+    return !fullProject && Date.parse(end) - Date.parse(start) >= 3660 * 86400000 ? "单次复盘最多 3660 天，请缩短日期范围" : "";
   }
 
   function calendar(range) {
@@ -43,8 +44,10 @@ const DailyReview = (() => {
   function build(summary, options) {
     const { range, total, byRecord, groups } = summary;
     const { mode, level, notes, filters, content, parentShare = true, detailId = null } = options;
-    const error = rangeError(range);
+    const error = rangeError(range, options.fullProject);
     if (error) throw new RangeError(error);
+    if (mode === "project") return { range, mode, ...projectReview.build(summary, options,
+      { calendar, dailyTrend, duration, share, recordSection }) };
     if (mode === "rhythm" || mode === "follow") {
       const dates = calendar(range);
       const report = activity[mode](summary, options, dates, duration, share);
@@ -76,6 +79,12 @@ const DailyReview = (() => {
     let detailName = "";
     const rows = [];
     const compare = parentShare && (level !== "direction" || detailId);
+    const taskNames = new Map();
+    function collectTaskNames(group) {
+      if (group.kind === "task") taskNames.set(group.id, group.name);
+      else for (const child of group.children.values()) collectTaskNames(child);
+    }
+    if (content) groups.forEach(collectTaskNames);
     function visit(group, path, parent, ancestors = [], inherited = false) {
       const names = [...path, group.name];
       const key = group.id === null ? "unassigned" : "node:" + group.id;
@@ -92,11 +101,21 @@ const DailyReview = (() => {
       if (time) {
         const cells = [group.name, duration(group.minutes), share(group.minutes, total),
           ...(compare ? [parent ? share(group.minutes, parent.minutes) : "—"] : []), records.length];
-        if (content) cells.push(task ? records.map(record => record.content).join("；") : "");
-        tree.push({ cells, filter, excluded, ancestors, task, detailKey: key, depth: path.length, title: names.join(" / "), hints: [
-          "", "", duration(group.minutes) + " / 全部 " + duration(total),
-          compare && parent ? duration(group.minutes) + " / " + parent.name + " " + duration(parent.minutes) : "",
-        ] });
+        const hints = ["", "", duration(group.minutes) + " / 全部 " + duration(total),
+          compare && parent ? duration(group.minutes) + " / " + parent.name + " " + duration(parent.minutes) : ""];
+        if (content) {
+          const items = new Map();
+          for (const record of records) {
+            if (!items.has(record.taskId)) items.set(record.taskId, []);
+            items.get(record.taskId).push(record.content);
+          }
+          const full = task ? records.map(record => record.content).join("；") :
+            [...items].map(([id, contents]) => taskNames.get(id) + "：" + contents.join("；")).join("｜");
+          const chars = [...full];
+          hints[cells.length] = task ? "" : full;
+          cells.push(!task && chars.length > 80 ? chars.slice(0, 79).join("") + "…" : full);
+        }
+        tree.push({ cells, filter, excluded, ancestors, task, detailKey: key, depth: path.length, title: names.join(" / "), hints });
       }
       if (task) {
         if (!excluded) tasks++;
@@ -174,8 +193,12 @@ const DailyReview = (() => {
         r.content, duration(byRecord.get(r)), ...(notes ? [r.note] : [])] })) };
   }
 
-  function markdown({ range, metrics, sections, trend, rule }) {
-    const lines = ["# 时间复盘", "", range.start + " 至 " + range.end, "",
+  function markdown(report) {
+    return report.mode === "project" ? projectReview.markdown(report, formatMarkdown) : formatMarkdown(report);
+  }
+
+  function formatMarkdown({ range, metrics, sections, trend, rule, title = "时间复盘" }) {
+    const lines = ["# " + title, "", range.start + " 至 " + range.end, "",
       metrics.map(([key, value]) => key + "：" + value).join(" · "), "",
       rule || "工时按重叠时段分摊，日均按有记录的天数计算。"];
     const row = cells => "| " + cells.map(c => String(c).replaceAll("&", "&amp;").replaceAll("<", "&lt;")

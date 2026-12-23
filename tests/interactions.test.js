@@ -89,6 +89,43 @@ test("节奏切换短片阈值、查看当天和导出，切到跟进后不残�
   await page.click("#close-export-modal");
 });
 
+test("项目复盘切换项目、下钻时段并导出思考提示", async () => {
+  const records = [...data.records, { ...data.records[0], id: "project-slice", taskId: "alpha", content: "项目素材" }];
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
+  await page.reload();
+  await page.click('[data-view="review"]');
+  await page.selectOption("#review-period", "month");
+  const timeRange = [await page.inputValue("#review-start"), await page.inputValue("#review-end")];
+  await page.click("#review-project");
+  assert.ok(await page.isHidden("#review-mode"));
+  await page.selectOption("#review-project-picker", "p");
+  assert.equal(await page.inputValue("#review-period"), "full-project");
+  await page.click("#review-time-tab");
+  assert.equal(await page.inputValue("#review-period"), "month");
+  assert.deepEqual([await page.inputValue("#review-start"), await page.inputValue("#review-end")], timeRange);
+  assert.ok(await page.isVisible("#review-mode"));
+  await page.click("#review-project");
+  assert.equal(await page.inputValue("#review-period"), "full-project");
+  assert.match(await page.innerText(".review-metrics"), /总投入[\s\S]*30min/);
+  const results = page.locator("#review-results");
+  assert.match(await results.innerText(), /分段投入[\s\S]*主要工作项/);
+  const cell = exactCell(results, today + " 至 " + today);
+  const row = cell.locator("xpath=..");
+  assert.equal(await row.getAttribute("aria-expanded"), "false");
+  await cell.dblclick();
+  assert.equal(await row.getAttribute("aria-expanded"), "true");
+  assert.match(await page.innerText("#review-records"), /项目素材/);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#review-records").count(), 0);
+  await row.press("Enter");
+  assert.equal(await row.getAttribute("aria-expanded"), "true");
+  await row.press("Enter");
+  assert.equal(await row.getAttribute("aria-expanded"), "false");
+  await page.click("#review-export");
+  assert.match(await page.inputValue("#export-markdown"), /项目复盘[\s\S]*思考提示/);
+  await page.click("#close-export-modal");
+});
+
 test("无时间片跟进仍可查积压并导出，其他视图保留空状态", async () => {
   await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records: [], plans: { [today]: ["alpha"] } });
   await page.reload();

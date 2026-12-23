@@ -905,14 +905,18 @@ const reviewControl = name => document.getElementById("review-" + name);
 let reviewReport;
 let reviewDetailId = null;
 let reviewChart;
+let reviewGrain;
+const reviewTabRanges = {};
+const reviewProjectKey = "review-project-id";
+const reviewRange = () => ({ start: reviewControl("start").value, end: reviewControl("end").value });
 
-function drawReviewTrend({ points, name, labels }) {
+function drawReviewTrend({ points, name, labels, type = "line" }) {
   const blue = "#2875ce", teal = "#008578";
   const peak = points.reduce((max, day) => Math.max(max, day.percent ?? 0), 0);
   const percentMax = [5, 10, 20, 40, 60, 80].find(limit => peak <= limit + 1e-9) ?? 100;
   const ticks = { count: 5, autoSkip: false };
   reviewChart = new Chart(reviewControl("chart"), {
-    type: "line",
+    type,
     data: {
       labels: points.map(p => p.date),
       datasets: labels ? labels.map((label, i) => ({
@@ -939,7 +943,7 @@ function drawReviewTrend({ points, name, labels }) {
       },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 10, maxRotation: 0,
-          callback: i => points.length > 366 ? points[i].date : points[i].date.slice(5) } },
+          callback: i => type === "bar" || points.length > 366 ? points[i].date : points[i].date.slice(5) } },
         y: { min: 0, ticks: labels ? { maxTicksLimit: 5 } : { ...ticks, color: blue } },
         percent: { display: !labels, position: "right", min: 0, max: percentMax, grid: { display: false },
           ticks: { ...ticks, color: teal, callback: n => n + "%" } },
@@ -952,15 +956,40 @@ function drawReviewTrend({ points, name, labels }) {
 function setReviewPeriod() {
   const period = reviewControl("period").value;
   if (period === "custom") return;
-  const range = DailyTime.dateRange(period, document.querySelector("#timeline-date").value || todayString());
-  reviewControl("start").value = range.start;
-  reviewControl("end").value = range.end;
+  const range = period === "full-project"
+    ? DailyProjectReview.fullRange(state.records, work.nodePath, reviewControl("project-picker").value)
+    : DailyTime.dateRange(period, document.querySelector("#timeline-date").value || todayString());
+  reviewControl("start").value = range?.start || "";
+  reviewControl("end").value = range?.end || "";
 }
 
 function renderReview() {
   const level = reviewControl("level").value;
-  const mode = reviewControl("mode").querySelector(".active").id.slice("review-".length);
+  const project = reviewControl("project").classList.contains("active");
+  const mode = project ? "project" : reviewControl("mode").querySelector(".active").id.slice("review-".length);
+  reviewControl("mode").hidden = project;
   const time = mode === "time";
+  const picker = reviewControl("project-picker");
+  picker.hidden = reviewControl("grain").hidden = !project;
+  reviewControl("period").querySelector('[value="full-project"]').hidden = !project;
+  reviewControl("period").title = project
+    ? "项目全程从首条时间片到末条时间片与今天中的较晚日期，其余预设周期跟随时间管理日期"
+    : "日、周、月、季度和年以时间管理选中日期为准";
+  const allRecords = { excludedTypes: new Set(), excludedWorkItems: new Set() };
+  if (project) {
+    const selection = picker.value || localStorage.getItem(reviewProjectKey);
+    const projects = state.nodes.filter(node => node.kind === "project");
+    picker.innerHTML = projects.map(node => {
+      const path = work.nodePath(node.id).map(DailyWork.displayName).join(" / ");
+      return `<option value="${escapeHtml(node.id)}">${escapeHtml(path + (work.archivedAncestor(node) ? "（已归档）" : ""))}</option>`;
+    }).join("");
+    if (projects.some(node => node.id === selection)) picker.value = selection;
+    else if (projects.length && !DailyReview.rangeError(reviewRange())) {
+      const summary = DailyReports.summarize(state.records, work.nodePath, reviewRange(), allRecords);
+      picker.value = DailyProjectReview.projects(summary.groups)[0]?.id || projects[0].id;
+    }
+    if (reviewControl("period").value === "full-project") setReviewPeriod();
+  }
   reviewControl("content").closest("label").hidden = !time;
   reviewControl("short").hidden = mode !== "rhythm";
   reviewControl("parent").closest("label").hidden = !time;
@@ -969,7 +998,8 @@ function renderReview() {
   reviewControl("level").hidden = !time;
   reviewControl("notes").disabled = true;
   reviewControl("parent").disabled = !time || (level === "direction" && !reviewDetailId);
-  const range = { start: reviewControl("start").value, end: reviewControl("end").value };
+  const range = reviewRange();
+  const fullProject = project && reviewControl("period").value === "full-project";
   const results = reviewControl("results");
   const empty = text => {
     reviewDetailId = null;
@@ -977,30 +1007,33 @@ function renderReview() {
     reviewControl("export").disabled = true;
     results.innerHTML = `<p class="empty-state">${text}</p>`;
   };
-  const error = DailyReview.rangeError(range);
+  if (project && !picker.value) return empty("暂无可选择的项目");
+  if (fullProject && !range.start) return empty("该项目及其子项目没有时间片");
+  const error = DailyReview.rangeError(range, fullProject);
   if (error) return empty(error);
   const summary = DailyReports.summarize(state.records, work.nodePath, range,
-    time ? reviewFilters : { excludedTypes: new Set(), excludedWorkItems: new Set() }, time);
-  if (!(time ? summary.groups.length : summary.byRecord.size) && mode !== "follow") return empty("这段时间没有时间片");
-  const options = { mode, level, state, work, short: Number(reviewControl("short").value), notes: reviewControl("notes").checked,
+    time ? reviewFilters : allRecords, time);
+  if (!(time ? summary.groups.length : summary.byRecord.size) && mode !== "follow" && !project) return empty("这段时间没有时间片");
+  if (project) reviewControl("grain").value = reviewGrain || DailyProjectReview.defaultGrain(range);
+  const options = { mode, level, state, work, fullProject, projectId: picker.value, grain: reviewControl("grain").value, short: Number(reviewControl("short").value), notes: reviewControl("notes").checked,
     parentShare: reviewControl("parent").checked, filters: time ? reviewFilters : undefined,
     content: time && reviewControl("content").checked };
   reviewReport = DailyReview.build(summary, { ...options, detailId: reviewDetailId });
   const visible = id => !id || reviewReport.sections.some(s => s.rows.some(r => r.detailKey === id));
   if (!visible(reviewDetailId)) return clearReviewFilter();
-  if (!reviewReport.sections.length && !reviewReport.trend) return empty("暂无可复盘的工作项");
+  if (!reviewReport.sections.length && !reviewReport.trend) return empty(project ? "该项目及其子项目在所选范围内没有时间片" : "暂无可复盘的工作项");
   const details = reviewReport.sections.find(s => s.details);
   reviewControl("notes").disabled = !details;
   reviewControl("export").disabled = false;
-  const metrics = reviewReport.metrics.map(([label, value]) =>
-    `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
-  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey, records, keepTrend, filter, excluded }, percentages) {
+  const metrics = reviewReport.metrics.map(([label, value, tip]) =>
+    `<div${tip ? ` title="${escapeHtml(tip)}"` : ""}><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
+  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey, records, keepTrend, filter, excluded, expandable }, percentages) {
     const highlight = subtotal || (title && !depth);
     const active = Boolean(detailKey) && detailKey === reviewDetailId;
-    const branch = time && !task;
-    const tip = active ? "再次双击收起" : branch ? "双击展开此分支并查看每日趋势" :
+    const branch = expandable || (time && !task);
+    const tip = active ? "再次双击收起" : project ? "双击查看时间片" : branch ? "双击展开此分支并查看每日趋势" :
       keepTrend ? "双击查看当天时间片" : records?.length === 0 ? "双击查看每日趋势" : "双击查看每日趋势和时间片";
-    const drill = detailKey ? `data-review-key="${escapeHtml(detailKey)}" tabindex="0" aria-current="${active}" title="${tip}"` : "";
+    const drill = detailKey ? `data-review-key="${escapeHtml(detailKey)}" tabindex="0" aria-current="${active}"${branch ? ` aria-expanded="${active}"` : ""} title="${tip}"` : "";
     const checkbox = filter ? `<input type="checkbox" data-review-filter="${filter.type}" value="${escapeHtml(JSON.stringify(filter.id))}"
       aria-label="${escapeHtml(cells[0])}" title="只统计和导出勾选的内容，工时和占比会随选择重新计算"
       ${excluded ? "" : "checked"} ${filter.disabled ? "disabled" : ""} />` : "";
@@ -1012,18 +1045,18 @@ function renderReview() {
       return `<td${indent}${hint ? ` title="${escapeHtml(hint)}"` : ""}>${i === 0 ? checkbox : ""}${bar}${escapeHtml(cell)}</td>`;
     }).join("")}</tr>`;
   }
-  function table({ headers, rows, percentages = [], tips = [] }) {
+  function table({ headers, rows, percentages = [], tips = [], previewLimit }) {
     return `<table><thead><tr>${headers.map((h,i) => `<th${tips[i] ? ` title="${escapeHtml(tips[i])}"` : ""}>${escapeHtml(h)}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map(item => row(item, percentages)).join("")}</tbody></table>`;
+      <tbody>${(previewLimit ? rows.slice(-previewLimit) : rows).map(item => row(item, percentages)).join("")}</tbody></table>`;
   }
   results.innerHTML = `<dl class="review-metrics" title="${escapeHtml(reviewReport.rule || "按有记录的日期计算日均；方向数不含未整理，项目数含上级项目，工作项数含系统项")}">${metrics}</dl>` +
     (reviewReport.trend ? `<section id="review-trend">
-      <div id="review-details">每日趋势 · ${escapeHtml(reviewReport.trend.name)}
+      <div id="review-details" title="${escapeHtml(reviewReport.trend.rule || "")}">${project ? escapeHtml(reviewReport.trend.name) : "每日趋势 · " + escapeHtml(reviewReport.trend.name)}
         <button ${reviewDetailId ? "" : "hidden"} type="button" class="icon-button" id="review-clear" title="收起" aria-label="收起"><i data-lucide="x"></i></button></div>
       <div class="review-chart"><canvas id="review-chart" role="img"></canvas></div>
     </section>` : "") +
     reviewReport.sections.filter(s => !s.details).map(s =>
-      `<section>${time ? "" : `<h3>${escapeHtml(s.name)}</h3>`}<div class="review-table">${table(s)}</div></section>`).join("");
+      `<section>${time ? "" : `<h3>${escapeHtml(s.name)}</h3>`}${s.previewLimit && s.rows.length > s.previewLimit ? `<p>仅显示最近 ${s.previewLimit} 条，导出可查看全部。</p>` : ""}<div class="review-table">${table(s)}</div></section>`).join("");
   if (details) {
     const active = results.querySelector('[aria-current="true"]');
     active.insertAdjacentHTML("afterend", `<tr class="review-inline"><td colspan="${active.cells.length}">
@@ -1051,13 +1084,35 @@ function bindReview() {
     }
     clearReviewFilter();
   };
+  // 时间复盘与项目复盘各自保留周期和起止日期，切换时互不影响。
+  reviewControl("tabs").onclick = event => {
+    const tab = event.target.closest("[role=tab]");
+    if (!tab || tab.classList.contains("active")) return;
+    const period = reviewControl("period");
+    const leaving = reviewControl("project").classList.contains("active") ? "project" : "time";
+    reviewTabRanges[leaving] = { period: period.value, ...reviewRange() };
+    for (const item of reviewControl("tabs").querySelectorAll("[role=tab]")) {
+      item.classList.toggle("active", item === tab);
+      item.setAttribute("aria-selected", String(item === tab));
+    }
+    const saved = reviewTabRanges[leaving === "project" ? "time" : "project"];
+    if (saved) {
+      period.value = saved.period;
+      reviewControl("start").value = saved.start;
+      reviewControl("end").value = saved.end;
+    } else {
+      period.value = "full-project";
+      reviewGrain = undefined;
+    }
+    clearReviewFilter();
+  };
   document.addEventListener("keydown", event => {
     if (event.key === "Escape" && reviewDetailId && reviewControl("view").classList.contains("active") &&
         !document.querySelector("#export-modal.active, dialog[open]")) clearReviewFilter();
   });
   function filterDetails(event) {
     const row = event.target.closest("[data-review-key]");
-    if (!row || event.target.closest("input")) return;
+    if (!row || event.target.closest("input, button")) return;
     const id = row.dataset.reviewKey;
     reviewDetailId = reviewDetailId === id ? null : id;
     renderReview();
@@ -1071,7 +1126,6 @@ function bindReview() {
   reviewControl("results").onkeydown = event => {
     if (event.key === "Enter") filterDetails(event);
   };
-  reviewControl("period").title = "日、周、月、季度和年以时间管理选中日期为准";
   reviewControl("view").onchange = ({ target }) => {
     if (target.dataset.reviewFilter) {
       const set = reviewFilters[target.dataset.reviewFilter];
@@ -1083,12 +1137,14 @@ function bindReview() {
       return;
     }
     if (!["review-notes", "review-parent", "review-content"].includes(target.id)) reviewDetailId = null;
+    if (target.id === "review-project-picker") localStorage.setItem(reviewProjectKey, target.value);
+    if (target.id === "review-grain") reviewGrain = target.value;
     if (target.id === "review-period") setReviewPeriod();
     if (target.type === "date") reviewControl("period").value = "custom";
     renderReview();
   };
   reviewControl("export").onclick = () => {
-    const time = reviewControl("time").classList.contains("active");
+    const time = reviewControl("time").classList.contains("active") && !reviewControl("project").classList.contains("active");
     const text = time
       ? DailyReports.markdown(DailyReports.summarize(state.records, work.nodePath, reviewReport.range, reviewFilters))
       : DailyReview.markdown(reviewReport);

@@ -11,6 +11,7 @@
     <script src="./core/reports.js" defer></script>
     <script src="./node_modules/chart.js/dist/chart.umd.js" defer></script>
     <script src="./core/review-activity.js" defer></script>
+    <script src="./core/review-project.js" defer></script>
     <script src="./core/review.js" defer></script>
     <script src="./core/storage.js" defer></script>
     <script src="./app.js" defer></script>
@@ -249,8 +250,13 @@
         </section>
 
         <section class="view" id="review-view" aria-label="统计复盘">
+          <div class="review-tabs" role="tablist" aria-label="复盘类型" id="review-tabs">
+            <button type="button" role="tab" id="review-time-tab" class="active" aria-selected="true">时间复盘</button>
+            <button type="button" role="tab" id="review-project" aria-selected="false">项目复盘</button>
+          </div>
           <div class="review-controls">
             <select id="review-period" aria-label="复盘周期">
+              <option value="full-project" hidden>项目全程</option>
               <option value="day">日</option><option value="week" selected>周</option>
               <option value="month">月</option><option value="quarter">季度</option>
               <option value="year">年</option><option value="custom">自定义</option>
@@ -269,6 +275,10 @@
               <button type="button" id="review-rhythm" aria-pressed="false">工作节奏</button>
               <button type="button" id="review-follow" aria-pressed="false">积压与跟进</button>
             </div>
+            <select id="review-project-picker" aria-label="复盘项目" title="含各层级子项目和已归档项目" hidden></select>
+            <select id="review-grain" aria-label="分段粒度" title="默认 16 周以内按周，否则按月。周从周一开始。" hidden>
+              <option value="week">按周</option><option value="month">按月</option>
+            </select>
             <select id="review-short" aria-label="短时间片上限" hidden>
               <option value="10">短片 ≤ 10 分钟</option>
               <option value="15" selected>短片 ≤ 15 分钟</option>

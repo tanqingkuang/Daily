@@ -47,6 +47,10 @@ test("时间分配保留排除行，趋势、明细和内容使用筛选后重�
   assert.deepEqual(report.metrics.slice(3, 6), [["方向", 1], ["项目", 1], ["工作项", 1]]);
   assert.deepEqual(report.trend.points.map(point => [point.minutes, point.total, point.percent]), [[75, 75, 100]]);
   assert.equal(rows.find(row => row.detailKey === "node:a").cells.at(-1), "保留一；保留二");
+  for (const key of ["node:d", "node:p"]) {
+    const row = rows.find(item => item.detailKey === key);
+    assert.equal(row.cells.at(-1), "评审：保留一；保留二");
+  }
   const excluded = rows.find(row => row.detailKey === "node:nested");
   assert.deepEqual([excluded.excluded, excluded.filter.disabled, excluded.cells[2]], [true, false, "0.0%"]);
   assert.equal(rows.find(row => row.detailKey === "node:c").cells.at(-1), "");
@@ -55,6 +59,85 @@ test("时间分配保留排除行，趋势、明细和内容使用筛选后重�
   });
   assert.equal(focused.sections.length, 1);
   assert.deepEqual(focused.trend.points.map(point => [point.minutes, point.total, point.percent]), [[0, 75, 0]]);
+});
+
+test("时间分配分组汇总工作内容，截断时保留完整提示", () => {
+  const records = [
+    { ...entry("09:00", "10:00"), taskId: "a", content: "字".repeat(90) },
+    { ...entry("10:00", "10:15"), taskId: "a", content: "复核" },
+    { ...entry("10:15", "10:30"), taskId: "b", content: "答疑记录" },
+  ];
+  const report = reviewFixture(activityNodes, records, { start: day, end: day }, { content: true });
+  const project = report.sections[0].rows.find(row => row.detailKey === "node:p");
+  assert.equal(project.cells.at(-1), "评审：" + "字".repeat(76) + "…");
+  assert.equal(project.hints.at(-1), "评审：" + "字".repeat(90) + "；复核｜答疑：答疑记录");
+  const task = report.sections[0].rows.find(row => row.detailKey === "node:a");
+  assert.equal(task.cells.at(-1), "字".repeat(90) + "；复核");
+});
+
+test("项目复盘汇总子项目，保留跨项目分摊并按周或月分段", () => {
+  const projectReview = require("../core/review-project");
+  const review = require("../core/review");
+  const nodes = [...activityNodes,
+    { kind: "project", id: "q", name: "子项目", parentId: "p", archived: true },
+    { kind: "task", id: "c", name: "子项", parentId: "q" },
+    { kind: "task", id: "e", name: "第四项", parentId: "q" },
+  ];
+  const records = [
+    { ...entry("09:00", "10:00"), taskId: "a", content: "评审记录" },
+    { ...entry("09:00", "10:00"), taskId: "task-temp", content: "其他项目内容" },
+    { ...entry("10:00", "11:00"), taskId: "c", content: "子项目记录", note: "明细备注" },
+    { ...entry("11:00", "11:20"), taskId: "b" },
+    { ...entry("11:20", "11:30"), taskId: "e" },
+    { ...entry("09:00", "10:00"), taskId: "c", date: next },
+    { ...entry("09:00", "10:00"), taskId: "b", date: "2025-01-06" },
+  ];
+  const state = { nodes, records };
+  const work = create(state);
+  const range = { start: day, end: "2025-01-06" };
+  assert.deepEqual(projectReview.fullRange(records, work.nodePath, "p", next), range);
+  assert.deepEqual(projectReview.fullRange(records, work.nodePath, "p", "2025-01-07"), { ...range, end: "2025-01-07" });
+  assert.equal(projectReview.fullRange(records, work.nodePath, "absent", next), null);
+  assert.equal(projectReview.defaultGrain({ start: "2025-01-01", end: "2025-04-22" }), "week");
+  assert.equal(projectReview.defaultGrain({ start: "2025-01-01", end: "2025-04-23" }), "month");
+
+  const options = { mode: "project", state, work, projectId: "p", notes: true, detailId: "segment:" + day };
+  const report = reviewFixture(nodes, records, range, options);
+  assert.deepEqual(report.metrics.map(([, value]) => value), ["4h", day + " 至 2025-01-06", 3, 6, 4, "88.9%"]);
+  assert.equal(report.trend.type, "bar");
+  assert.deepEqual(report.trend.points.map(p => p.values[0]), [3, 1]);
+  assert.deepEqual(report.sections[0].rows[0].cells,
+    [day + " 至 2025-01-05", "3h", "85.7%", 5, "子项目 / 子项、评审、答疑"]);
+  assert.deepEqual(report.sections[1].rows.find(row => row.detailKey === "node:q").cells,
+    ["子项目", "2h10min", "54.2%", 3]);
+  assert.equal(report.sections[2].rows.length, 6);
+  assert.ok(report.sections[3].rows.some(row => row.cells.at(-1) === "明细备注"));
+  const monthly = reviewFixture(nodes, records, range, { ...options, grain: "month" });
+  assert.deepEqual(monthly.sections[0].rows.map(row => row.cells.slice(0, 2)),
+    [[day + " 至 " + day, "2h"], [next + " 至 2025-01-06", "2h"]]);
+
+  const md = review.markdown(report);
+  assert.match(md, /^# 项目复盘 · 研发 \/ 项目/);
+  assert.match(md, /工作内容时间线[\s\S]*子项目记录/);
+  assert.match(md, /## 思考提示（可选填写）\n\n### 这段时间的预期\n\n### 实际产出\n\n### 这些投入是否值得，有没有更好的工作方式$/);
+  assert.doesNotMatch(md, /结论|其他项目内容|明细备注/);
+});
+
+test("项目时间线预览限制 200 条，Markdown 保留更早的记录", () => {
+  const records = [
+    { ...entry("09:00", "10:00"), taskId: "a", content: "最早素材" },
+    ...Array.from({ length: 200 }, (_, i) => ({
+      ...entry("10:00", "11:00"), taskId: "b", date: next, content: "后续素材 " + i,
+    })),
+  ];
+  const state = { nodes: activityNodes, records };
+  const report = reviewFixture(activityNodes, records, { start: day, end: next },
+    { mode: "project", state, work: create(state), projectId: "p" });
+  const timeline = report.sections[2];
+  assert.equal(timeline.previewLimit, 200);
+  assert.equal(timeline.rows.length, 201);
+  assert.doesNotMatch(timeline.rows.slice(-timeline.previewLimit).flatMap(row => row.cells).join(), /最早素材/);
+  assert.match(require("../core/review").markdown(report), /最早素材[\s\S]*后续素材 199/);
 });
 
 test("节奏分开计算同项目、跨项目、相接同项以及跨日，空白日不补零次切换", () => {
