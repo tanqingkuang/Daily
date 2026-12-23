@@ -666,9 +666,16 @@ test("新增今天的时间片点进表单时结束时间改为现在，手改�
   const before = await now();
   await fields.locator('[name="content"]').click();
   assert.ok([...before, ...(await now())].includes(await page.inputValue(end)));
+  const auto = await page.inputValue(end);
   await page.fill(end, "23:59");
+  await page.fill(end, auto);
+  await page.evaluate(() => { entryBaseline.end = "00:01"; document.querySelector('#entry-form [name="end"]').value = "00:01"; });
   await fields.locator('[name="note"]').click();
-  assert.equal(await page.inputValue(end), "23:59");
+  assert.equal(await page.inputValue(end), "00:01");
+  await page.evaluate(() => { resetEntryForm("00:00"); });
+  await page.click("#entry-next-day");
+  assert.equal(await page.inputValue(end), "10:45");
+  assert.equal(await page.getAttribute("#entry-next-day", "aria-pressed"), "true");
   await page.evaluate(() => { resetEntryForm("00:00"); document.querySelector("#entry-form").elements.date.value = "2020-01-01"; });
   await fields.locator('[name="content"]').click();
   assert.equal(await page.inputValue(end), "10:45");

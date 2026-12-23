@@ -1455,15 +1455,16 @@ function bindEntryForm() {
   }
   form.elements.end.addEventListener("change", normalizeEnd);
   // 新增今天的时间片时，点进表单把未改动过的结束时间更新为现在；补记、编辑和空档填充不改。
-  const autoEnd = () => {
+  const autoEnd = event => {
     const end = form.elements.end;
     const now = clockTime(new Date());
-    if (!entryAutoEnd || form.elements.recordId.value || form.elements.date.value !== todayString() ||
-      end.value !== entryBaseline.end || nextDay.getAttribute("aria-pressed") === "true" ||
+    if (!entryAutoEnd || event.target.closest("#entry-next-day") || form.elements.recordId.value ||
+      form.elements.date.value !== todayString() || nextDay.getAttribute("aria-pressed") === "true" ||
       !(normalizeTime(form.elements.start.value) < now) || end.value === now) return;
     end.value = now;
     entryBaseline.end = now;
   };
+  form.elements.end.addEventListener("input", () => { entryAutoEnd = false; });
   form.addEventListener("pointerdown", autoEnd);
   form.addEventListener("focusin", autoEnd);
   document.querySelector("#entry-delete").onclick = () => deleteRecord(form.elements.recordId.value);

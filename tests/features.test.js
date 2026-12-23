@@ -44,6 +44,7 @@ test("时间分配保留排除行，趋势、明细和内容使用筛选后重�
   });
   const rows = report.sections[0].rows;
   assert.deepEqual(report.metrics[0], ["总工时", "1h15min"]);
+  assert.deepEqual(report.metrics.slice(3, 6), [["方向", 1], ["项目", 1], ["工作项", 1]]);
   assert.deepEqual(report.trend.points.map(point => [point.minutes, point.total, point.percent]), [[75, 75, 100]]);
   assert.equal(rows.find(row => row.detailKey === "node:a").cells.at(-1), "保留一；保留二");
   const excluded = rows.find(row => row.detailKey === "node:nested");

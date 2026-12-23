@@ -99,7 +99,7 @@ const DailyReview = (() => {
         ] });
       }
       if (task) {
-        tasks++;
+        if (!excluded) tasks++;
         const selectedMisc = misc && isSystemTask(group);
         if (selectedMisc) buckets[group.fixed ? "loose" : "project"].push(group);
         if ((time || selectedMisc) && key === detailId) {
@@ -107,12 +107,13 @@ const DailyReview = (() => {
         }
         return;
       }
-      if (project) projects.push({ group, path: names.join(" / ") });
+      if (project) projects.push({ group, path: names.join(" / "), excluded });
       for (const child of byMinutes(group.children)) visit(child, names, group, [...ancestors, key], excluded);
     }
     for (const group of groups) visit(group, []);
     const metrics = [["总工时", duration(total)], ["记录天数", days], ["日均工时", days ? duration(total / days) : "—"],
-      ["方向", groups.filter(g => g.kind === "direction").length], ["项目", projects.length],
+      ["方向", groups.filter(g => g.kind === "direction" && !filters?.excludedTypes.has(g.id)).length],
+      ["项目", projects.filter(p => !p.excluded).length],
       ["工作项", tasks], ["时间片", byRecord.size]];
     const sections = [];
     if (misc) {
