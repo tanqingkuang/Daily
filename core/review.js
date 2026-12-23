@@ -33,10 +33,16 @@ const DailyReview = (() => {
     return { name, points };
   }
 
-  // 复用统计页的分摊结果。汇总、明细与导出使用同一批记录，不重新分摊子集。
+  function totalTrend(dates, byRecord) {
+    const hours = new Map();
+    for (const [record, minutes] of byRecord) hours.set(record.date, (hours.get(record.date) || 0) + minutes / 60);
+    return { name: "总投入", labels: ["投入（小时）"], points: dates.map(date => ({ date, values: [Math.round((hours.get(date) || 0) * 100) / 100] })) };
+  }
+
+  // 汇总、明细与趋势使用同一份分摊结果。
   function build(summary, options) {
     const { range, total, byRecord, groups } = summary;
-    const { mode, level, notes, parentShare = true, detailId = null } = options;
+    const { mode, level, notes, filters, content, parentShare = true, detailId = null } = options;
     const error = rangeError(range);
     if (error) throw new RangeError(error);
     if (mode === "rhythm" || mode === "follow") {
@@ -70,7 +76,7 @@ const DailyReview = (() => {
     let detailName = "";
     const rows = [];
     const compare = parentShare && (level !== "direction" || detailId);
-    function visit(group, path, parent, ancestors = []) {
+    function visit(group, path, parent, ancestors = [], inherited = false) {
       const names = [...path, group.name];
       const key = group.id === null ? "unassigned" : "node:" + group.id;
       if (key === detailId) {
@@ -79,10 +85,15 @@ const DailyReview = (() => {
       }
       const task = group.kind === "task";
       const project = group.kind === "project";
+      const type = project ? "excludedWorkItems" : "excludedTypes";
+      const filter = filters && !task ? { id: group.id, type, disabled: inherited } : undefined;
+      const excluded = inherited || Boolean(filter && filters[type].has(group.id));
+      const records = filters ? group.records.filter(record => byRecord.has(record)) : group.records;
       if (time) {
         const cells = [group.name, duration(group.minutes), share(group.minutes, total),
-          ...(compare ? [parent ? share(group.minutes, parent.minutes) : "—"] : []), group.records.length];
-        tree.push({ cells, ancestors, task, detailKey: key, depth: path.length, title: names.join(" / "), hints: [
+          ...(compare ? [parent ? share(group.minutes, parent.minutes) : "—"] : []), records.length];
+        if (content) cells.push(task ? records.map(record => record.content).join("；") : "");
+        tree.push({ cells, filter, excluded, ancestors, task, detailKey: key, depth: path.length, title: names.join(" / "), hints: [
           "", "", duration(group.minutes) + " / 全部 " + duration(total),
           compare && parent ? duration(group.minutes) + " / " + parent.name + " " + duration(parent.minutes) : "",
         ] });
@@ -92,12 +103,12 @@ const DailyReview = (() => {
         const selectedMisc = misc && isSystemTask(group);
         if (selectedMisc) buckets[group.fixed ? "loose" : "project"].push(group);
         if ((time || selectedMisc) && key === detailId) {
-          for (const r of group.records) rows.push({ record: r, path: names.join(" / ") });
+          for (const r of records) rows.push({ record: r, path: names.join(" / ") });
         }
         return;
       }
       if (project) projects.push({ group, path: names.join(" / ") });
-      for (const child of byMinutes(group.children)) visit(child, names, group, [...ancestors, key]);
+      for (const child of byMinutes(group.children)) visit(child, names, group, [...ancestors, key], excluded);
     }
     for (const group of groups) visit(group, []);
     const metrics = [["总工时", duration(total)], ["记录天数", days], ["日均工时", days ? duration(total / days) : "—"],
@@ -147,10 +158,11 @@ const DailyReview = (() => {
         const parent = row.ancestors.at(-1);
         return parent === branch || (!row.task && selected.ancestors.includes(parent));
       });
-      sections.push({ name: "时间分配", percentages: compare ? [2, 3] : [2], headers: ["工作树", "投入", "占总工时", ...(compare ? ["占上级工时"] : []), "时间片"], rows: visible });
+      sections.push({ name: "时间分配", percentages: compare ? [2, 3] : [2], headers: ["工作树", "投入", "占总工时", ...(compare ? ["占上级工时"] : []), "时间片", ...(content ? ["工作内容"] : [])], rows: visible });
     }
     if (rows.length) sections.push(recordSection(rows, (time ? "时间片明细" : "零碎工作明细") + " · " + detailName, byRecord, notes));
-    const trend = focus && dailyTrend(calendar(range), byRecord, focus, detailName);
+    // 未选中任何行时，时间分配展示勾选范围内的每日总投入。
+    const trend = focus ? dailyTrend(calendar(range), byRecord, focus, detailName) : time ? totalTrend(calendar(range), byRecord) : null;
     return { range, metrics, sections, trend };
   }
 

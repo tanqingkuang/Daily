@@ -632,31 +632,6 @@ button {
   box-shadow: 0 1px 3px rgba(47, 128, 237, 0.12);
 }
 
-.analysis-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.custom-range {
-  display: none;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  margin: -6px 0 18px;
-}
-
-.custom-range.active {
-  display: flex;
-}
-
-.stats-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
-  gap: 20px;
-}
-
-.stats-grid[hidden] { display: none; }
 
 .review-controls {
   display: flex;
@@ -698,6 +673,9 @@ button {
 .review-table :is(th,td) { padding: 8px 10px; font-variant-numeric: tabular-nums; }
 .review-table td { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 76px; }
 .review-table td:first-child { width: 32%; min-width: 115px; }
+.review-table .review-excluded { opacity: .55; }
+.review-table [data-review-filter] { margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--blue); }
+.review-controls label[hidden] { display: none; }
 .review-table tr:hover { background: #f3faff; }
 .review-total { background: #eff8f7; color: #18655e; font-weight: 650; }
 .review-bar { display: inline-block; width: 42px; margin-right: 8px; background: #e5edf4; vertical-align: middle; }
@@ -714,81 +692,6 @@ button {
 .stat-panel h4 {
   margin-bottom: 16px;
   font-size: 16px;
-}
-
-.bar-list {
-  display: grid;
-  gap: 14px;
-}
-
-.bar-list .stats-filter-row {
-  display: grid;
-  grid-template-columns: 88px minmax(0, 1fr) 44px;
-  gap: 10px;
-  align-items: center;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.stats-filter-name,
-.stats-table-check {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.stats-filter-name span,
-.stats-table-check span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.stats-filter-name input,
-.stats-table-check input {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--blue);
-}
-
-.stats-filter-row.inactive,
-tr.inactive {
-  color: #94a3b8;
-}
-
-.stats-filter-row.inactive .stats-filter-name span,
-tr.inactive .stats-table-check span,
-tr.inactive td:nth-child(2),
-tr.inactive td:nth-child(3) {
-  text-decoration: line-through;
-}
-
-.stats-filter-row.inactive b,
-tr.inactive {
-  opacity: 0.55;
-}
-
-.bar-list b {
-  height: 10px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: #e8f4ff;
-}
-
-.bar-list i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--blue);
-}
-
-.bar-list strong {
-  color: var(--text);
-  text-align: right;
 }
 
 table {
@@ -915,10 +818,6 @@ th {
     display: none;
   }
 
-  .stats-grid {
-    grid-template-columns: 1fr;
-  }
-
 }
 
 @media (max-width: 680px) {
@@ -955,16 +854,6 @@ th {
     overflow-x: auto;
   }
 
-  .analysis-actions {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .custom-range {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
   .modal-backdrop {
     padding: 12px;
   }
@@ -979,9 +868,6 @@ th {
     flex-direction: column;
   }
 
-  .bar-list div {
-    grid-template-columns: 76px minmax(0, 1fr) 40px;
-  }
 }
 
 #message-dialog {
@@ -1755,14 +1641,6 @@ button.timeline-tree-row[aria-pressed="true"] {
 /* 编辑模式下删除按钮要一眼可辨；新增模式置灰。 */
 #entry-delete:not(:disabled) { color: #dc2626; border: 1px solid #fca5a5; background: #fff; }
 #entry-delete:disabled { opacity: 0.45; cursor: not-allowed; }
-/* 统计表层级：方向整行浅底加粗；项目缩进一级、勾选框不占名字位置；工作项再缩进一级，带竖向引导线。 */
-#stats-work-table .stats-level-0 td { background: #f1f5f9; font-weight: 700; color: #0f172a; }
-#stats-work-table .stats-level-0 .stats-tree-name { padding-left: 12px; }
-#stats-work-table .stats-level-1 .stats-tree-name { padding-left: 36px; font-weight: 600; }
-#stats-work-table .stats-tree-name input { margin: 0 6px 0 0; vertical-align: -2px; }
-#stats-work-table .stats-level-2 td { color: #475569; }
-#stats-work-table .stats-level-2 .stats-tree-name { padding-left: 60px; background: linear-gradient(#cbd5e1, #cbd5e1) 44px 0 / 1px 100% no-repeat; }
-#stats-work-table .stats-tree-name { min-width: 240px; }
 /* 时间管理页精简：去掉日期行、「时间线」小标题、表单标题和字段标题；日期/开始/结束的标签与输入框同一行。 */
 .brand .eyebrow { font-size: 12px; font-variant-numeric: tabular-nums; }
 #timeline-upper .section-head { flex-wrap: wrap; gap: 6px; }
@@ -1776,7 +1654,6 @@ button.timeline-tree-row[aria-pressed="true"] {
 #date-nav button:enabled:hover { background: #dceeff; }
 #date-nav button:disabled { opacity: .55; cursor: default; }
 #relative-week { font-size: 12px; text-align: center; min-width: 44px; color: #1769aa; }
-#stats-view .analysis-actions { width: 100%; justify-content: space-between; }
 #plan-history select { padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: white; font-size: 12px; }
 #plan-history > details { position: relative; }
 #plan-history > details[open] > summary { margin-right: 96px; line-height: 26px; }
@@ -1806,5 +1683,3 @@ button.timeline-tree-row[aria-pressed="true"] {
 }
 
 #entry-picker { margin-block: 4px; }
-[data-stats-toggle]::before { content: "▸"; }
-[data-stats-toggle][aria-expanded="true"]::before { content: "▾"; }

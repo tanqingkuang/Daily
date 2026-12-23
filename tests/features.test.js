@@ -26,6 +26,36 @@ const activityNodes = [
   { kind: "task", id: "b", name: "答疑", parentId: "p" },
 ];
 
+test("时间分配保留排除行，趋势、明细和内容使用筛选后重新分摊的工时", () => {
+  const nodes = [...activityNodes,
+    { kind: "project", id: "nested", name: "子项目", parentId: "p" },
+    { kind: "task", id: "c", name: "子项", parentId: "nested" },
+  ];
+  const records = [
+    { date: day, taskId: "a", start: "09:00", end: "10:00", content: "保留一" },
+    { date: day, taskId: "c", start: "09:00", end: "10:30", content: "排除" },
+    { date: day, taskId: "a", start: "10:00", end: "10:15", content: "保留二" },
+  ];
+  const filters = { excludedTypes: new Set(), excludedWorkItems: new Set(["nested"]) };
+  const { nodePath } = create({ nodes });
+  const summary = require("../core/reports").summarize(records, nodePath, { start: day, end: day }, filters, true);
+  const report = require("../core/review").build(summary, {
+    mode: "time", level: "task", detailId: "node:d", filters, content: true,
+  });
+  const rows = report.sections[0].rows;
+  assert.deepEqual(report.metrics[0], ["总工时", "1h15min"]);
+  assert.deepEqual(report.trend.points.map(point => [point.minutes, point.total, point.percent]), [[75, 75, 100]]);
+  assert.equal(rows.find(row => row.detailKey === "node:a").cells.at(-1), "保留一；保留二");
+  const excluded = rows.find(row => row.detailKey === "node:nested");
+  assert.deepEqual([excluded.excluded, excluded.filter.disabled, excluded.cells[2]], [true, false, "0.0%"]);
+  assert.equal(rows.find(row => row.detailKey === "node:c").cells.at(-1), "");
+  const focused = require("../core/review").build(summary, {
+    mode: "time", level: "task", detailId: "node:c", filters,
+  });
+  assert.equal(focused.sections.length, 1);
+  assert.deepEqual(focused.trend.points.map(point => [point.minutes, point.total, point.percent]), [[0, 75, 0]]);
+});
+
 test("节奏分开计算同项目、跨项目、相接同项以及跨日，空白日不补零次切换", () => {
   const records = [
     { ...entry("10:00", "10:20"), taskId: "b" },

@@ -1,8 +1,6 @@
 const storage = DailyStorage.create(window);
-const TYPE_COLORS = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#dc2626", "#0891b2"];
 let state = structuredClone(DailyStorage.seedState);
-let activeStatsRange = "day";
-const statsFilters = {
+const reviewFilters = {
   excludedTypes: new Set(),
   excludedWorkItems: new Set(),
 };
@@ -124,11 +122,6 @@ function updateDates() {
   document.querySelector("#relative-week").textContent = week.label;
   document.querySelector("#date-nav label").title = `${formatLongDate(day)} · ${week.start} 至 ${week.end}`;
   document.querySelector('#date-nav [data-step="0"]').disabled = day === today;
-}
-
-function getRange(range) {
-  return DailyTime.dateRange(range, document.querySelector("#timeline-date").value || todayString(),
-    document.querySelector("#stats-start-date").value, document.querySelector("#stats-end-date").value);
 }
 
 const { nextId, MISC_TASK_NAME, taskType, isSystemTask, displayName, shortPath } = DailyWork;
@@ -908,55 +901,6 @@ function renderTimeline() {
   </div></div>`;
 }
 
-const { byMinutes } = DailyReports;
-function currentReport(keepExcluded) {
-  return DailyReports.summarize(state.records, work.nodePath, getRange(activeStatsRange), statsFilters, keepExcluded);
-}
-
-const statsBranches = new Map();
-
-function renderStats() {
-  const { range, total, groups, byRecord: selected } = currentReport(true);
-  document.querySelector("#stats-view .stats-grid").hidden = !groups.length;
-  const empty = document.querySelector("#stats-empty");
-  empty.hidden = Boolean(groups.length);
-  empty.textContent = groups.length ? "" : `${range.start === range.end ? range.start : range.start + " 至 " + range.end} 没有时间片。`;
-  document.querySelector("#stats-type-title").textContent =
-    `方向占比（${range.start} 至 ${range.end}，${formatReportDuration(total)}）`;
-  const percent = (minutes) => `${(total ? minutes / total * 100 : 0).toFixed(1)}%`;
-  const includedMinutes = (group) => group.records.reduce((sum, record) =>
-    sum + (selected.get(record) ?? 0), 0);
-  function filter(group, type, disabled = false) {
-    const set = type === "type" ? statsFilters.excludedTypes : statsFilters.excludedWorkItems;
-    return `<input type="checkbox" title="只统计和导出勾选的内容，工时和占比会随选择重新计算" aria-label="${escapeHtml(group.name)}" data-stats-filter="${type}"
-      value="${escapeHtml(JSON.stringify(group.id))}" ${!disabled && !set.has(group.id) ? "checked" : ""} ${disabled ? "disabled" : ""} />`;
-  }
-  document.querySelector("#stats-type-bars").innerHTML = groups.map((group, index) => {
-    const share = percent(includedMinutes(group));
-    return `<label class="stats-filter-row ${statsFilters.excludedTypes.has(group.id) ? "inactive" : ""}"><span class="stats-filter-name">${filter(group, "type")}${escapeHtml(group.name)}</span>
-      <b><i style="width:${share};background:${TYPE_COLORS[index % TYPE_COLORS.length]}"></i></b><strong>${share}</strong></label>`;
-  }).join("");
-  function row(group, depth, checkbox = "", toggle = "") {
-    const minutes = includedMinutes(group);
-    return `<tr class="stats-level-${depth}"><td class="stats-tree-name" style="padding-left:${12 + 24 * depth}px">${toggle}${checkbox}${escapeHtml(group.name)}</td>
-      <td>${formatReportDuration(minutes)}</td><td>${percent(minutes)}</td><td>${!group.children.size ? group.records.filter((record) => selected.has(record)).map((record) => escapeHtml(record.content)).join("；") : ""}</td></tr>`;
-  }
-  function branch(group, depth, excluded = false) {
-    const project = group.kind === "project";
-    const open = statsBranches.get(group.id) ?? depth <= 1;
-    const toggle = project ? `<button type="button" class="text-button" data-stats-toggle="${escapeHtml(group.id)}"
-      aria-label="${open ? "折叠" : "展开"}${escapeHtml(group.name)}" aria-expanded="${open}"></button>` : "";
-    return row(group, depth, project ? filter(group, "project", excluded) : "", toggle) +
-      (open ? byMinutes(group.children).map(child => branch(child, depth + 1, excluded ||
-        (project ? statsFilters.excludedWorkItems.has(group.id) : statsFilters.excludedTypes.has(group.id)))).join("") : "");
-  }
-  document.querySelector("#stats-work-table").innerHTML = groups.map(group => branch(group, 0)).join("");
-}
-
-function buildExportMarkdown() {
-  return DailyReports.markdown(currentReport(false));
-}
-
 const reviewControl = name => document.getElementById("review-" + name);
 let reviewReport;
 let reviewDetailId = null;
@@ -1014,10 +958,10 @@ function setReviewPeriod() {
 }
 
 function renderReview() {
-  setReviewPeriod();
   const level = reviewControl("level").value;
   const mode = reviewControl("mode").querySelector(".active").id.slice("review-".length);
   const time = mode === "time";
+  reviewControl("content").closest("label").hidden = !time;
   reviewControl("short").hidden = mode !== "rhythm";
   reviewControl("parent").closest("label").hidden = !time;
   reviewChart?.destroy();
@@ -1036,10 +980,11 @@ function renderReview() {
   const error = DailyReview.rangeError(range);
   if (error) return empty(error);
   const summary = DailyReports.summarize(state.records, work.nodePath, range,
-    { excludedTypes: new Set(), excludedWorkItems: new Set() });
-  if (!summary.byRecord.size && mode !== "follow") return empty("这段时间没有时间片");
+    time ? reviewFilters : { excludedTypes: new Set(), excludedWorkItems: new Set() }, time);
+  if (!(time ? summary.groups.length : summary.byRecord.size) && mode !== "follow") return empty("这段时间没有时间片");
   const options = { mode, level, state, work, short: Number(reviewControl("short").value), notes: reviewControl("notes").checked,
-    parentShare: reviewControl("parent").checked };
+    parentShare: reviewControl("parent").checked, filters: time ? reviewFilters : undefined,
+    content: time && reviewControl("content").checked };
   reviewReport = DailyReview.build(summary, { ...options, detailId: reviewDetailId });
   const visible = id => !id || reviewReport.sections.some(s => s.rows.some(r => r.detailKey === id));
   if (!visible(reviewDetailId)) return clearReviewFilter();
@@ -1049,19 +994,22 @@ function renderReview() {
   reviewControl("export").disabled = false;
   const metrics = reviewReport.metrics.map(([label, value]) =>
     `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
-  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey, records, keepTrend }, percentages) {
+  function row({ cells, depth = 0, title = "", hints = [], subtotal, task, detailKey, records, keepTrend, filter, excluded }, percentages) {
     const highlight = subtotal || (title && !depth);
     const active = Boolean(detailKey) && detailKey === reviewDetailId;
     const branch = time && !task;
     const tip = active ? "再次双击收起" : branch ? "双击展开此分支并查看每日趋势" :
       keepTrend ? "双击查看当天时间片" : records?.length === 0 ? "双击查看每日趋势" : "双击查看每日趋势和时间片";
     const drill = detailKey ? `data-review-key="${escapeHtml(detailKey)}" tabindex="0" aria-current="${active}" title="${tip}"` : "";
-    return `<tr ${drill} class="${highlight ? "review-total" : ""}">${cells.map((cell, i) => {
+    const checkbox = filter ? `<input type="checkbox" data-review-filter="${filter.type}" value="${escapeHtml(JSON.stringify(filter.id))}"
+      aria-label="${escapeHtml(cells[0])}" title="只统计和导出勾选的内容，工时和占比会随选择重新计算"
+      ${excluded ? "" : "checked"} ${filter.disabled ? "disabled" : ""} />` : "";
+    return `<tr ${drill} class="${highlight ? "review-total" : ""}${excluded ? " review-excluded" : ""}">${cells.map((cell, i) => {
       const hint = i ? hints[i] : title && title + " · " + tip;
       const indent = i ? "" : ` style="padding-left:${10 + depth * 16}px"`;
       const bar = percentages.includes(i) && cell !== "—" ?
         `<span class="review-bar"><i style="width:${cell}"></i></span>` : "";
-      return `<td${indent}${hint ? ` title="${escapeHtml(hint)}"` : ""}>${bar}${escapeHtml(cell)}</td>`;
+      return `<td${indent}${hint ? ` title="${escapeHtml(hint)}"` : ""}>${i === 0 ? checkbox : ""}${bar}${escapeHtml(cell)}</td>`;
     }).join("")}</tr>`;
   }
   function table({ headers, rows, percentages = [], tips = [] }) {
@@ -1109,7 +1057,7 @@ function bindReview() {
   });
   function filterDetails(event) {
     const row = event.target.closest("[data-review-key]");
-    if (!row) return;
+    if (!row || event.target.closest("input")) return;
     const id = row.dataset.reviewKey;
     reviewDetailId = reviewDetailId === id ? null : id;
     renderReview();
@@ -1125,18 +1073,33 @@ function bindReview() {
   };
   reviewControl("period").title = "日、周、月、季度和年以时间管理选中日期为准";
   reviewControl("view").onchange = ({ target }) => {
-    if (!["review-notes", "review-parent"].includes(target.id)) reviewDetailId = null;
+    if (target.dataset.reviewFilter) {
+      const set = reviewFilters[target.dataset.reviewFilter];
+      const id = JSON.parse(target.value);
+      if (target.checked) set.delete(id);
+      else set.add(id);
+      renderReview();
+      reviewControl("results").querySelector(`[data-review-filter="${target.dataset.reviewFilter}"][value="${CSS.escape(target.value)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    if (!["review-notes", "review-parent", "review-content"].includes(target.id)) reviewDetailId = null;
+    if (target.id === "review-period") setReviewPeriod();
     if (target.type === "date") reviewControl("period").value = "custom";
     renderReview();
   };
-  reviewControl("export").onclick = () => openExportModal(DailyReview.markdown(reviewReport));
+  reviewControl("export").onclick = () => {
+    const time = reviewControl("time").classList.contains("active");
+    const text = time
+      ? DailyReports.markdown(DailyReports.summarize(state.records, work.nodePath, reviewReport.range, reviewFilters))
+      : DailyReview.markdown(reviewReport);
+    openExportModal(text, time);
+  };
 }
 
 // 只在数据变化后首次打开对应页面时重建列表。
 const viewRenderers = {
   plan: renderPlan,
   timeline: renderTimeline,
-  stats: renderStats,
   review: renderReview,
   "work-items": renderWorkItems,
 };
@@ -1164,6 +1127,10 @@ function switchView(viewName) {
     view.classList.toggle("active", view.id === `${viewName}-view`);
   });
   document.querySelector("#view-motto").textContent = VIEW_MOTTOS[viewName] ?? "";
+  if (viewName === "review") {
+    setReviewPeriod();
+    dirtyViews.add("review");
+  }
   renderCurrentView();
 }
 
@@ -1171,11 +1138,11 @@ const VIEW_MOTTOS = {
   "work-items": "凡事预则立，不预则废",
   plan: "不积跬步无以至千里",
   timeline: "逝者如斯夫，不舍昼夜",
-  stats: "未经反省的人生是不值得过的",
-  review: "知往鉴今，慎思明辨。",
+  review: "统计复盘",
 };
 
 let entryBaseline;
+let entryAutoEnd = false;
 function entrySnapshot() {
   const fields = document.querySelector("#entry-form").elements;
   return {
@@ -1204,6 +1171,7 @@ function resetEntryForm(defaultStart) {
   document.querySelector("#entry-delete").disabled = true;
   document.querySelector(".calendar-editing")?.classList.remove("calendar-editing");
   entryBaseline = entrySnapshot();
+  entryAutoEnd = true;
 }
 
 function setEntryNextDay(active) {
@@ -1244,12 +1212,12 @@ async function deleteRecord(id) {
   refreshUi({ recordsOnly: true });
 }
 
-function openExportModal(reviewText) {
+function openExportModal(text, time) {
   const modal = document.querySelector("#export-modal");
   const textarea = document.querySelector("#export-markdown");
-  modal.querySelector(".modal-header p").textContent = reviewText ?
-    "按当前复盘范围、分析项和展示粒度生成。" : "按方向统计占比，按方向、项目和工作项组织时间片，并保留每条的时长。";
-  textarea.value = reviewText ?? buildExportMarkdown();
+  modal.querySelector(".modal-header p").textContent = time ?
+    "按方向统计占比，按方向、项目和工作项组织时间片，并保留每条的时长。" : "按当前复盘范围、分析项和展示粒度生成。";
+  textarea.value = text;
   document.querySelector("#copy-status").textContent = "可复制到汇报文档中继续调整。";
   modal.classList.add("active");
   modal.setAttribute("aria-hidden", "false");
@@ -1486,6 +1454,18 @@ function bindEntryForm() {
     setEntryNextDay(true);
   }
   form.elements.end.addEventListener("change", normalizeEnd);
+  // 新增今天的时间片时，点进表单把未改动过的结束时间更新为现在；补记、编辑和空档填充不改。
+  const autoEnd = () => {
+    const end = form.elements.end;
+    const now = clockTime(new Date());
+    if (!entryAutoEnd || form.elements.recordId.value || form.elements.date.value !== todayString() ||
+      end.value !== entryBaseline.end || nextDay.getAttribute("aria-pressed") === "true" ||
+      !(normalizeTime(form.elements.start.value) < now) || end.value === now) return;
+    end.value = now;
+    entryBaseline.end = now;
+  };
+  form.addEventListener("pointerdown", autoEnd);
+  form.addEventListener("focusin", autoEnd);
   document.querySelector("#entry-delete").onclick = () => deleteRecord(form.elements.recordId.value);
   view.addEventListener("click", (event) => {
     if (!event.target.closest("[data-booking], [data-record-id], #entry-form, #timeline-side-tree, #timeline-splitter, #timeline-form-splitter, #date-nav")) cancelEdit();
@@ -2217,41 +2197,7 @@ function bindTree() {
   bindTreeDrag(map);
 }
 
-function bindStatsControls() {
-  document.querySelector("#stats-work-table").addEventListener("click", event => {
-    const button = event.target.closest("[data-stats-toggle]");
-    if (!button) return;
-    statsBranches.set(button.dataset.statsToggle, button.getAttribute("aria-expanded") !== "true");
-    renderStats();
-    [...document.querySelectorAll("[data-stats-toggle]")].find(next =>
-      next.dataset.statsToggle === button.dataset.statsToggle)?.focus();
-  });
-  document.querySelectorAll("#stats-view .segmented button").forEach((button) => {
-    button.addEventListener("click", () => {
-      document.querySelectorAll("#stats-view .segmented button").forEach((item) => {
-        item.classList.toggle("active", item === button);
-      });
-      activeStatsRange = button.dataset.range;
-      document.querySelector("#custom-range").classList.toggle("active", activeStatsRange === "custom");
-      renderStats();
-    });
-  });
-
-  document.querySelector("#stats-start-date").addEventListener("change", renderStats);
-  document.querySelector("#stats-end-date").addEventListener("change", renderStats);
-  document.querySelector("#stats-view").addEventListener("change", (event) => {
-    const input = event.target.closest("[data-stats-filter]");
-    if (!input) return;
-    const filterType = input.dataset.statsFilter;
-    const targetSet = filterType === "type" ? statsFilters.excludedTypes : statsFilters.excludedWorkItems;
-    if (input.checked) {
-      targetSet.delete(JSON.parse(input.value));
-    } else {
-      targetSet.add(JSON.parse(input.value));
-    }
-    renderStats();
-  });
-  document.querySelector("#export-report").addEventListener("click", () => openExportModal());
+function bindExportControls() {
   document.querySelector("#close-export-modal").addEventListener("click", closeExportModal);
   document.querySelector("#copy-export-markdown").addEventListener("click", async () => {
     const textarea = document.querySelector("#export-markdown");
@@ -2272,7 +2218,7 @@ function bindEvents() {
 
   bindTree();
   bindTimelineTree();
-  bindStatsControls();
+  bindExportControls();
   bindReview();
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
@@ -2284,6 +2230,7 @@ function bindEvents() {
       const form = document.querySelector("#entry-form");
       form.elements.date.value = date;
       form.elements.end.value = end;
+      entryAutoEnd = false;
       setEntryNextDay(nextDay === "true");
       form.elements.content.focus();
     }
@@ -2484,8 +2431,6 @@ ${error.message}`, true);
 function init() {
   const today = todayString();
   document.querySelector("#timeline-date").value = today;
-  document.querySelector("#stats-start-date").value = today;
-  document.querySelector("#stats-end-date").value = today;
   if (isMini) {
     document.body.classList.add("mini-mode");
     document.querySelector("#mini-ball").hidden = false;

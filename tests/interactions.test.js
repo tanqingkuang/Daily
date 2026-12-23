@@ -5,7 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { _electron } = require("playwright");
 const { TEMP_TASK } = require("../migrate");
-const { todayString } = require("../core/time");
+const { todayString, shiftDate } = require("../core/time");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "daily-interactions-"));
 const file = path.join(dir, "fixture.json");
@@ -17,6 +17,8 @@ const data = {
   ].map(([kind, id, parentId]) => ({ kind, id, parentId, name: id, order: 1, createdAt: new Date().toISOString() }))],
   records: [{ id: "r", date: today, start: "09:00", end: "10:00", taskId: "beta", content: "会议", note: "" }],
 };
+// 工作树行首有勾选框，按单元格文本匹配，不用含勾选框名称的可访问名。
+const exactCell = (scope, name) => scope.locator("td").filter({ hasText: new RegExp("^" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$") });
 let app, page, block, project;
 before(async () => {
   fs.writeFileSync(file, JSON.stringify(data));
@@ -71,13 +73,13 @@ test("节奏切换短片阈值、查看当天和导出，切到跟进后不残�
   assert.doesNotMatch(md, /会议/);
   await page.click("#close-export-modal");
   await page.keyboard.press("Escape");
-  await results.getByRole("cell", { name: today, exact: true }).dblclick();
+  await exactCell(results, today).dblclick();
   assert.deepEqual(await rates(), [0.75, 0.75]);
   assert.equal(await page.locator("#review-records tbody tr").count(), 2);
   await page.click("#review-follow");
   assert.equal(await page.locator("#review-records").count(), 0);
   assert.equal(await results.locator("#review-chart").count(), 0);
-  await results.getByRole("cell", { name: "d / p / alpha", exact: true }).dblclick();
+  await exactCell(results, "d / p / alpha").dblclick();
   assert.ok(await page.isVisible("#review-chart"));
   assert.match(await page.innerText("#review-records"), /校验计划/);
   await page.click("#review-clear");
@@ -101,17 +103,17 @@ test("无时间片跟进仍可查积压并导出，其他视图保留空状态",
   assert.match(await page.innerText("#review-results"), /没有时间片/);
 });
 
-test("复盘区分无记录、零投入和不足半分钟，提示与明细及导出一致", async () => {
-  const { shiftDate } = require("../core/time");
+test("复盘区分无记录、零投入和不足半分钟，并保留周报导出", async () => {
   const records = ["beta","alpha","task-temp"].map(taskId =>
     ({ ...data.records[0], id: taskId, taskId, end: "09:01" }));
   records.push({ ...data.records[0], date: shiftDate(today, -1), taskId: "alpha" });
   await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
   await page.reload();
   await page.click('[data-view="review"]');
+  await page.selectOption("#review-level", "task");
   await page.fill("#review-start", shiftDate(today, -2));
   await page.fill("#review-end", today);
-  await page.getByRole("cell", { name: "beta", exact: true }).dblclick();
+  await exactCell(page, "beta").dblclick();
   const [shares, label] = await page.locator("#review-chart").evaluate(canvas => {
     const chart = Chart.getChart(canvas);
     return [chart.data.datasets[1].data, chart.options.plugins.tooltip.callbacks.label({ datasetIndex: 0, dataIndex: 2 })];
@@ -121,7 +123,7 @@ test("复盘区分无记录、零投入和不足半分钟，提示与明细及�
   assert.match(label, /<1min/);
   assert.match(await page.innerText("#review-records"), /<1min/);
   await page.click("#review-export");
-  assert.match(await page.inputValue("#export-markdown"), /&lt;1min/);
+  assert.match(await page.inputValue("#export-markdown"), /# 工作统计汇报[\s\S]*会议/);
   await page.click("#close-export-modal");
   await page.fill("#review-start", "2000-01-01");
   assert.match(await page.innerText("#review-results"), /3660/);
@@ -137,7 +139,7 @@ test("项目层级三种退出方式均恢复原状，复盘不调用保存", as
   await page.click('[data-view="review"]');
   await page.selectOption("#review-level", "project");
   const initial = await page.innerText("#review-results");
-  const toggle = () => page.getByRole("cell", { name: "未整理", exact: true }).dblclick();
+  const toggle = () => exactCell(page, "未整理").dblclick();
   for (const close of [toggle, () => page.keyboard.press("Escape"), () => page.click("#review-clear")]) {
     await toggle();
     assert.ok(await page.isVisible("#review-chart"));
@@ -158,7 +160,8 @@ test("每日趋势按峰值分档，左右轴从零开始且刻度对齐", async
     await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
     await page.reload();
     await page.click('[data-view="review"]');
-    await page.getByRole("cell", { name: "beta", exact: true }).dblclick();
+    await page.selectOption("#review-level", "task");
+    await exactCell(page, "beta").dblclick();
     const axes = await page.locator("#review-chart").evaluate(canvas => {
       const { y, percent } = Chart.getChart(canvas).scales;
       const positions = axis => axis.ticks.map((_, i) => Math.round(axis.getPixelForTick(i)));
@@ -169,18 +172,20 @@ test("每日趋势按峰值分档，左右轴从零开始且刻度对齐", async
   }
 });
 
-test("时间复盘切换粒度、导出及无数据范围，不改变时间片", async () => {
+test("统计复盘切换粒度、导出及无数据范围，不改变时间片", async () => {
   const original = fs.readFileSync(file, "utf8");
   await page.click('.nav-item[data-view="review"]');
+  await page.selectOption("#review-level", "task");
   await page.selectOption("#review-period", "year");
   assert.equal(await page.inputValue("#review-start"), today.slice(0, 4) + "-01-01");
   assert.doesNotMatch(await page.innerText("#review-results"), /会议/);
-  await page.getByRole("cell", { name: "beta", exact: true }).dblclick();
+  await exactCell(page, "beta").dblclick();
   await page.uncheck("#review-parent");
   await page.check("#review-notes");
   await page.click("#review-export");
   assert.doesNotMatch(await page.inputValue("#export-markdown"), /占上级工时/);
-  assert.match(await page.inputValue("#export-markdown"), /备注[\s\S]*会议/);
+  assert.match(await page.innerText("#review-records"), /备注[\s\S]*会议/);
+  assert.match(await page.inputValue("#export-markdown"), /# 工作统计汇报[\s\S]*会议/);
   await page.click("#close-export-modal");
   await page.click("#review-misc");
   assert.doesNotMatch(await page.innerText("#review-results"), /会议/);
@@ -203,7 +208,7 @@ test("零碎工作可单看项目、未整理或全部，时间片与导出同�
   assert.equal(await page.locator("#review-view select:visible").count(), 1);
   const text = () => page.innerText("#review-results");
   assert.doesNotMatch(await text(), /独立工作项/);
-  await page.getByRole("cell", { name: "d / p", exact: true }).dblclick();
+  await exactCell(page, "d / p").dblclick();
   assert.match(await text(), /项目答疑/);
   assert.doesNotMatch(await text(), /临时协调|会议/);
   await page.click("#review-export");
@@ -218,7 +223,7 @@ test("零碎工作可单看项目、未整理或全部，时间片与导出同�
   await page.getByRole("cell", { name: "零碎工作合计" }).dblclick();
   assert.equal(await page.locator("#review-records tbody tr").count(), 2);
   assert.doesNotMatch(await text(), /会议/);
-  await page.getByRole("cell", { name: "项目内零碎工作", exact: true }).dblclick();
+  await exactCell(page, "项目内零碎工作").dblclick();
   assert.match(await text(), /项目答疑/);
   assert.doesNotMatch(await text(), /临时协调/);
 });
@@ -231,8 +236,9 @@ test("直接双击工作项和经项目进入结果相同，保留同级项目�
   await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, nodes, records });
   await page.reload();
   await page.click('[data-view="review"]');
+  await page.selectOption("#review-level", "task");
   const results = page.locator("#review-results");
-  const select = name => results.getByRole("cell", { name, exact: true }).dblclick();
+  const select = name => exactCell(results, name).dblclick();
   const initial = await results.innerText();
   await select("alpha");
   const direct = await results.innerText();
@@ -261,7 +267,7 @@ test("双击项目零碎行只筛选直属明细，切换和取消不改变范�
   await page.click('[data-view="review"]');
   const results = page.locator("#review-results");
   const detail = results.locator("#review-records tbody");
-  const cell = name => results.getByRole("cell", { name, exact: true }).first();
+  const cell = name => exactCell(results, name).first();
   assert.equal(await results.getByRole("heading", { name: "项目内零碎工作" }).count(), 0);
   assert.equal(await page.locator("#review-level option").count(), 3);
   await page.selectOption("#review-level", "direction");
@@ -290,14 +296,14 @@ test("双击项目零碎行只筛选直属明细，切换和取消不改变范�
   await page.click("#review-clear");
   assert.equal(await detail.count(), 0);
   await page.selectOption("#review-level", "task");
-  assert.equal(await page.locator("#review-chart").count(), 0);
+  assert.match(await page.innerText("#review-trend"), /每日趋势 · 总投入/);
   await cell("beta").dblclick();
   assert.match(await detail.innerText(), /会议/);
   await page.click("#review-misc");
   assert.equal(await detail.count(), 0);
   assert.equal(await results.getByRole("heading", { name: "时间分配" }).count(), 0);
-  const parent = page.getByRole("cell", { name: "d / p", exact: true });
-  const sub = page.getByRole("cell", { name: "d / p / 子项目", exact: true });
+  const parent = exactCell(page, "d / p");
+  const sub = exactCell(page, "d / p / 子项目");
   const summary = page.locator("#review-results table").first();
   const before = await summary.innerText();
   await parent.dblclick();
@@ -441,15 +447,19 @@ test("首次录入引导与统计空白提示随数据切换，搜索无结果�
   await page.getByText(/没有匹配的工作项/).waitFor();
   await page.click('#date-nav [data-step="1"]');
   await page.getByText(/在下方直接记一笔/).waitFor();
-  await page.click('.nav-item[data-view="stats"]');
-  await page.locator("#stats-empty").waitFor();
-  assert.equal(await page.isVisible(".stats-grid"), false);
+  await page.click('.nav-item[data-view="review"]');
+  await page.selectOption("#review-period", "day");
+  const tomorrow = shiftDate(today, 1);
+  assert.equal(await page.inputValue("#review-start"), tomorrow);
+  assert.equal(await page.inputValue("#review-end"), tomorrow);
+  await page.getByText("这段时间没有时间片").waitFor();
   await page.click('.nav-item[data-view="timeline"]');
   await page.click('#date-nav [data-step="0"]');
-  await page.click('.nav-item[data-view="stats"]');
-  assert.ok(await page.isVisible(".stats-grid"));
-  assert.equal(await page.isVisible("#stats-empty"), false);
-  assert.match(await page.locator("[data-stats-filter]").first().getAttribute("title"), /重新计算/);
+  await page.click('.nav-item[data-view="review"]');
+  assert.equal(await page.inputValue("#review-start"), today);
+  assert.equal(await page.inputValue("#review-end"), today);
+  assert.ok(await page.isVisible(".review-table"));
+  assert.match(await page.locator("[data-review-filter]").first().getAttribute("title"), /重新计算/);
 });
 
 test("多项目只在时间线内横向滚动，不遮挡工作树和保存按钮", async () => {
@@ -618,14 +628,21 @@ test("项目拖入另一个项目后可搜索录入，统计聚合子项目工�
   await page.fill('#entry-form [name="content"]', "子项目工时");
   await page.click('#entry-form [type="submit"]');
   await page.locator('.calendar-project[data-project="p"]').getByText(/子项目工时/).waitFor();
-  await page.click('.nav-item[data-view="stats"]');
-  const parent = page.locator("#stats-work-table tr").filter({
+  await page.click('.nav-item[data-view="review"]');
+  const parent = page.locator(".review-table tbody tr").filter({
     has: page.getByRole("checkbox", { name: "p", exact: true }),
   });
-  assert.equal(await parent.locator("td").nth(1).textContent(), "1.0h");
+  assert.equal(await parent.locator("td").nth(1).textContent(), "1h");
   const nested = page.getByRole("checkbox", { name: "子项目", exact: true });
   await nested.uncheck();
-  assert.equal(await parent.locator("td").nth(1).textContent(), "0m");
+  assert.equal(await parent.locator("td").nth(1).textContent(), "0min");
+  assert.ok(await nested.locator("xpath=ancestor::tr").evaluate(row => row.classList.contains("review-excluded")));
+  await page.click("#review-rhythm");
+  assert.ok(await page.isEnabled("#review-export"));
+  await page.click("#review-time");
+  assert.equal(await nested.isChecked(), false);
+  await nested.check();
+  assert.equal(await parent.locator("td").nth(1).textContent(), "1h");
 });
 
 test("项目下的工作项拖到未整理列空白处即移回未整理", async () => {
@@ -639,4 +656,23 @@ test("项目下的工作项拖到未整理列空白处即移回未整理", async
   const box = await column.boundingBox();
   await task.dragTo(column, { targetPosition: { x: box.width / 2, y: box.height - 10 } });
   await page.waitForFunction(() => state.nodes.find(node => node.id === "beta").parentId === null);
+});
+
+test("新增今天的时间片点进表单时结束时间改为现在，手改、补记和编辑不覆盖", async () => {
+  const fields = page.locator("#entry-form");
+  const end = '#entry-form [name="end"]';
+  const now = () => page.evaluate(() => [0, 60000].map(offset => DailyTime.clockTime(new Date(Date.now() + offset))));
+  await page.evaluate(() => { document.querySelector('#entry-form [name="start"]').value = "00:00"; });
+  const before = await now();
+  await fields.locator('[name="content"]').click();
+  assert.ok([...before, ...(await now())].includes(await page.inputValue(end)));
+  await page.fill(end, "23:59");
+  await fields.locator('[name="note"]').click();
+  assert.equal(await page.inputValue(end), "23:59");
+  await page.evaluate(() => { resetEntryForm("00:00"); document.querySelector("#entry-form").elements.date.value = "2020-01-01"; });
+  await fields.locator('[name="content"]').click();
+  assert.equal(await page.inputValue(end), "10:45");
+  await block.click();
+  await fields.locator('[name="content"]').click();
+  assert.equal(await page.inputValue(end), "10:00");
 });

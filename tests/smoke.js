@@ -187,7 +187,7 @@ async function main() {
     }
 
     assert.deepStrictEqual(await page.locator(".nav-item").evaluateAll((items) => items.map((item) => item.dataset.view)),
-      ["work-items", "plan", "timeline", "stats", "review"]);
+      ["work-items", "plan", "timeline", "review"]);
     assert.strictEqual(await page.locator(".nav-item.active").getAttribute("data-view"), "timeline");
     assert(await page.locator("#timeline-view").isVisible());
     assert(await page.locator("#entry-delete").isDisabled());
@@ -245,12 +245,17 @@ async function main() {
     assert.strictEqual(await entry(page, "date").inputValue(), today);
     await initialRecord.waitFor();
 
-    await switchView(page, "stats");
-    assert.deepStrictEqual(await page.locator("#stats-work-table tr td:first-child").allTextContents(), ["开发实现", "每日工作记录工具 <script>bad()</script>", "零碎工作"]);
-    assert((await page.locator("#stats-work-table").textContent()).includes("Playwright 自验证流程开发。"));
-    assert((await page.locator("#stats-work-table").textContent()).includes("<b>Playwright 自验证流程开发。</b>"));
-    assert.strictEqual(await page.locator("#stats-work-table b").count(), 0);
-    assert.strictEqual(await page.locator("#stats-work-table img").count(), 0);
+    await switchView(page, "review");
+    await page.selectOption("#review-period", "day");
+    await page.selectOption("#review-level", "task");
+    assert.equal(await page.inputValue("#review-start"), today);
+    assert.equal(await page.getByRole("columnheader", { name: "工作内容" }).count(), 0);
+    await page.check("#review-content");
+    assert.deepStrictEqual(await page.locator(".review-table tbody tr td:first-child").allTextContents(), ["开发实现", "每日工作记录工具 <script>bad()</script>", "零碎工作"]);
+    assert((await page.locator(".review-table tbody").textContent()).includes("Playwright 自验证流程开发。"));
+    assert((await page.locator(".review-table tbody").textContent()).includes("<b>Playwright 自验证流程开发。</b>"));
+    assert.strictEqual(await page.locator(".review-table tbody b").count(), 0);
+    assert.strictEqual(await page.locator(".review-table tbody img").count(), 0);
 
     await page.getByRole("button", { name: "导出" }).click();
     await page.waitForSelector("#export-markdown");
@@ -302,8 +307,8 @@ async function main() {
     });
     await page.locator("#storage-notice").waitFor({ state: "visible", timeout: 4000 });
     assert((await page.textContent("#storage-notice")).includes("正在写入记录"));
-    await page.locator('[data-view="stats"]').click();
-    await page.waitForSelector("#stats-view.active");
+    await page.locator('[data-view="review"]').click();
+    await page.waitForSelector("#review-view.active");
     await page.locator('[data-view="timeline"]').click();
     // 保存后在时间管理页接续下一条记录
     await page.waitForFunction(
@@ -377,14 +382,17 @@ async function main() {
     });
 
     // 统计筛选：关闭类型后，该类型和关联工作保留展示但置为未选，并从统计与导出中排除
-    await switchView(page, "stats");
-    assert((await page.textContent("#stats-type-title")).includes("1.6h"));
-    assert((await page.evaluate(() => buildExportMarkdown())).includes("总计：1.6h"));
+    await switchView(page, "review");
+    assert.equal(await page.textContent(".review-metrics dd"), "1h35min");
     await page.getByRole("checkbox", { name: "需求沟通", exact: true }).uncheck();
-    await page.waitForFunction(() => document.querySelector("#stats-type-title").textContent.includes("45m"));
+    await page.waitForFunction(() => document.querySelector(".review-metrics dd").textContent === "45min");
     await page.getByRole("button", { name: "导出" }).click();
     await page.waitForSelector("#export-markdown");
     let filteredMarkdown = await page.locator("#export-markdown").inputValue();
+    assert.equal(filteredMarkdown, await page.evaluate(() => DailyReports.markdown(
+      DailyReports.summarize(state.records, work.nodePath, {
+        start: reviewControl("start").value, end: reviewControl("end").value,
+      }, { excludedTypes: new Set(["review"]), excludedWorkItems: new Set() }))));
     assert(filteredMarkdown.includes("每日工作记录工具"));
     assert(!filteredMarkdown.includes("需求评审"));
     assert(!filteredMarkdown.includes("验证宽松时间输入与时间同步。"));
@@ -393,7 +401,7 @@ async function main() {
     // 统计筛选：关闭关联工作后，总时长、类型占比和导出内容都应基于剩余记录重新计算
     await page.getByRole("checkbox", { name: "需求沟通", exact: true }).check();
     await page.getByRole("checkbox", { name: "每日工作记录工具 <script>bad()</script>", exact: true }).uncheck();
-    await page.waitForFunction(() => document.querySelector("#stats-type-title").textContent.includes("1.0h"));
+    await page.waitForFunction(() => document.querySelector(".review-metrics dd").textContent === "1h");
     await page.getByRole("button", { name: "导出" }).click();
     await page.waitForSelector("#export-markdown");
     filteredMarkdown = await page.locator("#export-markdown").inputValue();
@@ -403,6 +411,7 @@ async function main() {
     assert(filteredMarkdown.includes("验证宽松时间输入与时间同步。"));
     await page.locator("#close-export-modal").click();
 
+    await page.getByRole("checkbox", { name: "每日工作记录工具 <script>bad()</script>", exact: true }).check();
     await switchView(page, "work-items");
     async function treeAction(row, name) {
       await row.click({ button: "right" });
@@ -683,8 +692,10 @@ async function main() {
     }
     await switchView(page, "timeline");
     assert.strictEqual(await calendarRecords(page).count(), 11);
-    await switchView(page, "stats");
-    assert((await page.textContent("#stats-work-table")).includes("第10条"));
+    await switchView(page, "review");
+    await page.selectOption("#review-level", "task");
+    await page.check("#review-content");
+    assert((await page.textContent(".review-table tbody")).includes("第10条"));
     await switchView(page, "work-items");
     assert((await page.textContent("#work-map")).includes("连续录入测试项"));
     assert.strictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")).records.length, 11);
@@ -1201,10 +1212,8 @@ async function main() {
     assert.deepEqual([readDragRecords().at(-1).end, readDragRecords().at(-1).endNextDay], ["01:00", true]);
     assert.deepEqual(await page.evaluate((date) => {
       const overnight = state.records.filter((record) => record.endNextDay);
-      document.querySelector("#stats-start-date").value = date;
-      document.querySelector("#stats-end-date").value = date;
-      document.querySelector("#timeline-date").value = date;
-      return [allocateByDate(overnight).total, buildExportMarkdown().includes("翌日01:30")];
+      const report = DailyReports.summarize(state.records, work.nodePath, { start: date, end: date }, reviewFilters);
+      return [allocateByDate(overnight).total, DailyReports.markdown(report).includes("翌日01:30")];
     }, today), [210, true]);
 
     // 周日跨年到周一：两日总和、单日筛选、导出、项目分摊和时间线应一致。
@@ -1216,27 +1225,30 @@ async function main() {
       state.records = [a, b];
       const result = allocateByDate(state.records);
       const triple = allocateByDate([a, b, { ...b, id: "c", end: "01:00" }]);
-      activeStatsRange = "day";
-      statsFilters.excludedTypes.clear();
-      statsFilters.excludedWorkItems.clear();
+      reviewFilters.excludedTypes.clear();
+      reviewFilters.excludedWorkItems.clear();
       document.querySelector("#timeline-date").value = end;
-      renderStats();
+      reviewControl("period").value = "day";
+      setReviewPeriod();
+      renderReview();
+      const exportForDay = () => DailyReports.markdown(
+        DailyReports.summarize(state.records, work.nodePath, { start: end, end }, reviewFilters));
       renderTimeline();
-      const stats = document.querySelector("#stats-type-title").textContent;
+      const stats = document.querySelector(".review-metrics dd").textContent;
       const timeline = document.querySelector("#timeline-summary").textContent;
-      const exported = buildExportMarkdown();
+      const exported = exportForDay();
       const daily = [start, end].map((day) => allocateRange({ start: day, end: day }).total);
-      statsFilters.excludedWorkItems.add("meeting");
+      reviewFilters.excludedWorkItems.add("meeting");
       return {
         daily, total: result.total, shares: [...result.byRecord.values()],
-        triple: [...triple.byRecord.values()], stats, timeline, exported, filtered: buildExportMarkdown(),
+        triple: [...triple.byRecord.values()], stats, timeline, exported, filtered: exportForDay(),
       };
     });
     assert.deepStrictEqual(split.daily, [105, 75]);
     assert.equal(split.total, 180);
     assert.deepStrictEqual(split.shares, split.daily);
     assert.deepStrictEqual(split.triple, [100, 70, 10]);
-    assert(split.stats.includes("1.3h") && split.exported.includes("总计：1.3h"));
+    assert(split.stats === "1h15min" && split.exported.includes("总计：1.3h"));
     assert(!split.exported.includes("跨年") && split.filtered.includes("总计：1.5h"));
     assert(split.timeline.includes("实际记录 1.3h · 空白 0.0h"));
 

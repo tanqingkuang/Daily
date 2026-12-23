@@ -47,13 +47,9 @@
             <i data-lucide="calendar-days"></i>
             <span>时间管理</span>
           </button>
-          <button class="nav-item" type="button" data-view="stats">
-            <i data-lucide="chart-no-axes-column"></i>
-            <span>统计分析</span>
-          </button>
           <button class="nav-item" type="button" data-view="review">
-            <i data-lucide="square-pen"></i>
-            <span>时间复盘</span>
+            <i data-lucide="chart-no-axes-column"></i>
+            <span>统计复盘</span>
           </button>
         </nav>
 
@@ -252,58 +248,7 @@
           </div>
         </section>
 
-        <section class="view" id="stats-view" aria-label="统计分析">
-          <div class="section-head">
-            <div class="analysis-actions">
-              <div class="segmented" role="tablist" aria-label="统计范围" title="日、周、月、季度以时间管理中选中的日期为准">
-                <button class="active" type="button" data-range="day">本日</button>
-                <button type="button" data-range="week">本周</button>
-                <button type="button" data-range="month">本月</button>
-                <button type="button" data-range="quarter">本季度</button>
-                <button type="button" data-range="custom">自定义</button>
-              </div>
-              <button class="primary-button" type="button" id="export-report" title="仅导出勾选范围内的时间片">
-                <i data-lucide="download"></i>
-                <span>导出</span>
-              </button>
-            </div>
-          </div>
-          <div class="custom-range" id="custom-range">
-            <label class="date-filter">
-              <span>开始</span>
-              <input type="date" id="stats-start-date" />
-            </label>
-            <label class="date-filter">
-              <span>结束</span>
-              <input type="date" id="stats-end-date" />
-            </label>
-          </div>
-
-          <p id="stats-empty" class="empty-state" hidden></p>
-          <div class="stats-grid">
-            <div class="stat-panel">
-              <h4 id="stats-type-title">方向占比</h4>
-              <div class="bar-list" id="stats-type-bars"></div>
-            </div>
-
-            <div class="stat-panel">
-              <h4>工作树耗时</h4>
-              <table>
-                <thead>
-                  <tr>
-                    <th>工作树</th>
-                    <th>时长</th>
-                    <th>占比</th>
-                    <th>工作内容</th>
-                  </tr>
-                </thead>
-                <tbody id="stats-work-table"></tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <section class="view" id="review-view" aria-label="时间复盘">
+        <section class="view" id="review-view" aria-label="统计复盘">
           <div class="review-controls">
             <select id="review-period" aria-label="复盘周期">
               <option value="day">日</option><option value="week" selected>周</option>
@@ -330,11 +275,12 @@
               <option value="30">短片 ≤ 30 分钟</option>
             </select>
             <select id="review-level" aria-label="默认展开层级" title="默认展开层级，双击方向或项目可单独展开">
-              <option value="direction">方向</option><option value="project">项目</option>
-              <option value="task" selected>工作项</option>
+              <option value="direction">方向</option><option value="project" selected>项目</option>
+              <option value="task">工作项</option>
             </select>
             <label><input type="checkbox" id="review-parent" checked />占上级工时</label>
             <label title="查看时间片明细时可选"><input type="checkbox" id="review-notes" disabled />备注</label>
+            <label><input type="checkbox" id="review-content" />工作内容</label>
           </div>
           <div id="review-results"></div>
         </section>
