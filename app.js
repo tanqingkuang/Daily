@@ -909,7 +909,10 @@ const projectDesk = ProjectDesk.create(document.getElementById("project-desk"), 
   escape: escapeHtml, confirm: message => showMessage(message, true),
   async save(project, review) {
     if (!state.nodes.includes(project)) return false;
-    return saveChanges({ nodes: state.nodes.map(node => node === project ? { ...node, review } : node) });
+    if (!review && !project.review) return true;
+    const updated = { ...project, review };
+    if (!review) delete updated.review;
+    return saveChanges({ nodes: state.nodes.map(node => node === project ? updated : node) });
   },
   refresh: renderReview,
 });
@@ -2480,6 +2483,8 @@ function init() {
     let planDay = today;
     function refreshDay() {
       if (loading || saving || planDay === todayString()) return;
+      // Rebuilding the view invalidates open editors and pending confirmations.
+      if (document.querySelector("dialog[open]")) return;
       planDay = todayString();
       refreshUi();
     }

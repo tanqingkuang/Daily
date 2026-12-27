@@ -28,12 +28,13 @@ const ProjectDesk = (() => {
         period: r.start + "–" + time.recordEndLabel(r),
       }));
       // A task without records can be handled independently, never pre-mark future records.
-      if (!rows.length) rows.push({ key: "task:" + task.id, text: "无时间片" });
+      const taskRow = { key: "task:" + task.id, text: rows.length ? "工作项（处理时无时间片）" : "无时间片" };
+      if (!rows.length) rows.push(taskRow);
       path.forEach((parent, i) => {
         const project = projects.get(parent.id);
         if (!project) return;
         const title = path.slice(i + 1).map(displayName).join(" / ");
-        project.tasks.push({ id: task.id, title, rows, minutes });
+        project.tasks.push({ id: task.id, title, rows, taskRow, minutes });
         project.minutes += minutes;
       });
     }
@@ -63,6 +64,9 @@ const ProjectDesk = (() => {
     let projects, current, draft, dragging, showAll = false, busy = false;
     const lastKey = "daily-project-review";
     const pending = task => task.rows.filter(row => !current.marks.has(row.key));
+    // Historical task decisions remain traceable but never participate in slice progress.
+    const evidence = task => task.rows[0].date && current.marks.has(task.taskRow.key)
+      ? [...task.rows, task.taskRow] : task.rows;
     const phase = p => p.node.review?.done ? "已复盘" : p.node.review ? "复盘中" : "未复盘";
 
     function meters(project) {
@@ -83,7 +87,8 @@ const ProjectDesk = (() => {
     }
 
     function switchTo(p) {
-      if (p?.node.id !== current?.node.id) {
+      const changed = p?.node.id !== current?.node.id;
+      if (changed) {
         showAll = false;
         expanded.clear();
         if (p) {
@@ -101,7 +106,7 @@ const ProjectDesk = (() => {
           base: JSON.stringify(p.node.review),
         };
       }
-      draw();
+      draw(changed);
     }
 
     function dirty() {
@@ -112,7 +117,13 @@ const ProjectDesk = (() => {
     async function persist(done = false) {
       if (busy) return;
       const p = current;
-      const marks = new Map(p.marks);
+      // Discard stale decisions only on explicit save, including for moved records.
+      const marks = new Map();
+      for (const task of p.tasks) {
+        for (const { key } of evidence(task)) {
+          if (p.marks.has(key)) marks.set(key, p.marks.get(key));
+        }
+      }
       const remaining = p.tasks.flatMap(pending);
       if (done) {
         const prompt = remaining.length ? "还有 " + remaining.length + " 条记录未处理，全部忽略并完成复盘？" : "确认完成项目复盘？";
@@ -123,7 +134,8 @@ const ProjectDesk = (() => {
         if (!await confirm("项目复盘已在其他位置更新，仍用当前草稿覆盖？") || p !== current) return;
       }
       const { aim, gain, nodes } = draft;
-      if (await write(p, { aim, gain, nodes, marks: [...marks], done })) {
+      const empty = !done && !aim.trim() && !gain.trim() && !nodes.length && !marks.size;
+      if (await write(p, empty ? null : { aim, gain, nodes, marks: [...marks], done })) {
         drafts.delete(p.node.id);
         refresh();
         if (!done && current?.node.id === p.node.id) find(".message").textContent = "已保存";
@@ -156,7 +168,7 @@ const ProjectDesk = (() => {
     }
 
     function linked(node) {
-      return current.tasks.flatMap(t => t.rows.filter(r => current.marks.get(r.key) === node.id)
+      return current.tasks.flatMap(t => evidence(t).filter(r => current.marks.get(r.key) === node.id)
         .map(r => [t.title,r.date,r.period,r.text].filter(Boolean).join(" · ")));
     }
 
@@ -196,9 +208,9 @@ const ProjectDesk = (() => {
       };
     }
 
-    function draw() {
+    function draw(resetScroll = false) {
       clearDrag();
-      const scroll = [...root.querySelectorAll(".sheet")].map(el => el.scrollTop);
+      const scroll = resetScroll ? [] : [...root.querySelectorAll(".sheet")].map(el => el.scrollTop);
       root.innerHTML = "<dialog></dialog>";
       if (!current) {
         root.insertAdjacentHTML("beforeend", '<p>暂无待复盘项目</p><button class="secondary-button" data-do="history">查看已复盘</button>');
@@ -244,7 +256,7 @@ const ProjectDesk = (() => {
         <b class="grow">${esc(task.title)}</b>
         <small>${!left.length ? "已处理" : task.rows[0].date ? left.length + " 片未处理" : "未处理"}</small>
         <b title="全部投入">${duration(task.minutes)}</b></summary>
-        ${task.rows.map((row,j) => {
+        ${evidence(task).map((row,j) => {
           const mark = current.marks.get(row.key);
           if (!showAll && mark !== undefined) return "";
           const node = draft.nodes.find(n => n.id === mark);
@@ -364,7 +376,7 @@ const ProjectDesk = (() => {
         case "ignore": return process(selected,null);
         case "undo": {
           const task = current.tasks[button.closest("details").dataset.task];
-          current.marks.delete(task.rows[button.closest(".record").dataset.index].key);
+          current.marks.delete(evidence(task)[button.closest(".record").dataset.index].key);
           return update();
         }
         case "link":

@@ -96,6 +96,139 @@ async function openDesk() {
   return page.locator("#project-desk");
 }
 
+async function saveDesk(desk) {
+  await desk.getByRole("button", { name: "保存", exact: true }).click();
+  await desk.getByText("已保存", { exact: true }).waitFor();
+}
+
+test("复盘回归：无片工作项新增首片后，仍可追溯并单独撤销原关联", async () => {
+  const desk = await openDesk();
+  await desk.locator("summary input").check();
+  await desk.getByText("新建成长节点").click();
+  await desk.getByLabel("标题").fill("调研结论");
+  await desk.getByText("确定").click();
+  await saveDesk(desk);
+  const records = [...data.records, { ...data.records[0], id: "added", taskId: "alpha", content: "新增材料" }];
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records);
+  await openDesk();
+  assert.match(await desk.locator(".list").innerText(), /新增材料/);
+  assert.match(await desk.locator("article").innerText(), /关联记录 1/);
+  await desk.getByText("关联记录 1").click();
+  assert.match(await desk.locator("dialog").innerText(), /alpha/);
+  await desk.getByText("取消").click();
+  await desk.getByLabel("处理状态").selectOption({ label: "全部记录" });
+  await desk.getByText("撤销").click();
+  assert.equal(await desk.locator(".record").count(), 1);
+  assert.match(await desk.locator(".stats").innerText(), /0\/1/);
+  await saveDesk(desk);
+  await openDesk();
+  assert.match(await desk.locator("article").innerText(), /项目整体/);
+});
+
+async function focusTomorrow() {
+  await page.evaluate(() => {
+    const Original = Date;
+    const tomorrow = new Original();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    window.Date = class extends Original {
+      constructor(...args) { super(...(args.length ? args : [tomorrow.getTime()])); }
+    };
+    try { window.dispatchEvent(new Event("focus")); } finally { window.Date = Original; }
+  });
+}
+
+test("复盘回归：跨日完成确认仍然生效", async () => {
+  const desk = await openDesk();
+  await desk.getByText("完成复盘").click();
+  await page.waitForSelector("#message-dialog[open]");
+  await focusTomorrow();
+  await page.click("#message-dialog [value=ok]");
+  await desk.getByText("暂无待复盘项目").waitFor({ timeout: 1500 });
+  await openDesk();
+  assert.match(await desk.innerText(), /暂无待复盘项目/);
+});
+
+test("复盘回归：删除唯一已忽略的时间片后，空白保存清除失效标记", async () => {
+  const records = [{ ...data.records[0], taskId: "alpha" }];
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records);
+  const desk = await openDesk();
+  await desk.locator("summary input").check();
+  await desk.getByText("忽略", { exact: true }).click();
+  await saveDesk(desk);
+  await page.evaluate(() => window.dailyWorkStorage.saveState({ records: [] }));
+  await openDesk();
+  await saveDesk(desk);
+  assert.equal(JSON.parse(fs.readFileSync(file)).nodes.find(n => n.id === "p").review, undefined);
+});
+
+test("复盘回归：跨日刷新保留节点编辑及勾选", async () => {
+  const desk = await openDesk();
+  await desk.locator("summary input").check();
+  await desk.getByText("新建成长节点").click();
+  await desk.getByLabel("标题").fill("跨日草稿");
+  await desk.getByLabel("描述").fill("保留输入");
+  await focusTomorrow();
+  assert.ok(await desk.getByLabel("标题").isVisible());
+  await desk.getByText("确定").click();
+  assert.match(await desk.locator("article").innerText(), /跨日草稿[\s\S]*保留输入[\s\S]*关联记录 1/);
+  await saveDesk(desk);
+});
+
+test("复盘回归：旧数据中相同 ID 的时间片独立忽略，重排后不串联", async () => {
+  let records = ["甲", "乙"].map(content => ({ ...data.records[0], taskId: "alpha", content }));
+  fs.writeFileSync(file, JSON.stringify({ ...data, records }));
+  const desk = await openDesk();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).records, records);
+  await desk.locator(".record input").first().check();
+  await desk.getByText("忽略", { exact: true }).click();
+  assert.match(await desk.locator(".list").innerText(), /乙/);
+  await saveDesk(desk);
+  const saved = JSON.parse(fs.readFileSync(file)).records;
+  assert.deepEqual(saved.map(r => ({ ...r, id: "r" })), records);
+  records = saved;
+  records[0].note = "补充备注";
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records.reverse());
+  await openDesk();
+  assert.equal(await desk.locator(".record").count(), 1);
+  assert.match(await desk.locator(".record").innerText(), /乙/);
+  records.push({ ...records[0], content: "丙" });
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records);
+  await openDesk();
+  assert.deepEqual(await desk.locator(".record .grow").allTextContents(), ["乙", "丙"]);
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), [records[1]]);
+  await openDesk();
+  assert.equal(await desk.locator(".record").count(), 0);
+});
+
+test("复盘回归：切换长项目不继承前一项目的滚动位置", async () => {
+  const nodes = [...data.nodes, { ...data.nodes[2], id: "q", name: "另一个项目" }];
+  for (const parentId of ["p", "q"]) {
+    for (let i = 0; i < 50; i++) nodes.push({ ...data.nodes[3], id: parentId+i, parentId });
+  }
+  await page.evaluate(nodes => window.dailyWorkStorage.saveState({ nodes }), nodes);
+  const desk = await openDesk();
+  const list = desk.locator(".list");
+  assert.ok(await list.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; }));
+  await desk.locator(".project").click();
+  await desk.locator("dialog").getByText(/另一个项目/).click();
+  assert.equal(await list.evaluate(el => el.scrollTop), 0);
+});
+
+test("复盘回归：空白保存不创建复盘，清空最后一段文字可回到未复盘", async () => {
+  const desk = await openDesk();
+  const projectData = () => JSON.parse(fs.readFileSync(file)).nodes.find(n => n.id === "p");
+  await desk.getByLabel("初衷").fill("  ");
+  await saveDesk(desk);
+  assert.equal(projectData().review, undefined);
+  await desk.getByLabel("得失").fill("收获");
+  await saveDesk(desk);
+  assert.equal(projectData().review.gain, "收获");
+  await desk.getByLabel("得失").fill("");
+  await saveDesk(desk);
+  assert.equal(projectData().review, undefined);
+  assert.match(await desk.innerText(), /未复盘/);
+});
+
 test("项目复盘：清空多选、拖拽批量关联、保存后仅新增时间片回到未处理", async () => {
   const records = ["一","二","三"].map(id => ({ ...data.records[0], id, taskId:"alpha", content:"记录"+id }));
   await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records);

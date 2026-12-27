@@ -1,3 +1,4 @@
+const { normalizeRecordIds } = require("./core/storage");
 const MISC_TASK_NAME = "零碎工作";
 
 const TEMP_TASK = {
@@ -131,8 +132,8 @@ function normalizeV3(value, invalidBookings = []) {
   const normalizedPlans = Object.fromEntries(Object.entries(plans)
     .filter(([date]) => validDate(date))
     .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
-  return { schemaVersion: 3, nodes: normalizedNodes, records: records.map(({ endNextDay, ...record }) =>
-    endNextDay === true ? { ...record, endNextDay } : record), plans: normalizedPlans };
+  return normalizeRecordIds({ schemaVersion: 3, nodes: normalizedNodes, records: records.map(({ endNextDay, ...record }) =>
+    endNextDay === true ? { ...record, endNextDay } : record), plans: normalizedPlans });
 }
 
 function migrateV1ToV3(v1) {

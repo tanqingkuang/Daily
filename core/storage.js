@@ -5,10 +5,70 @@ const DailyStorage = (() => {
     order: 0, createdAt: "1970-01-01T00:00:00.000Z",
   }], records: [], plans: {} };
 
+  // Main and mini windows can load the same file before either writes it.
+  // Reserve existing IDs first and assign the same replacements on every read.
+  function normalizeRecordIds(value) {
+    const reserved = new Set();
+    const collisions = new Set();
+    for (const { id } of value.records) {
+      if (reserved.has(id)) collisions.add(id);
+      reserved.add(id);
+    }
+    const legacy = value.nodes.some(n => n.review?.marks?.some(([key]) => key.startsWith("duplicate:")));
+    if (!collisions.size && !legacy) return value;
+
+    const next = new Map();
+    const remap = new Map();
+    const occurrences = new Map();
+    const byId = new Map(value.nodes.map(n => [n.id, n]));
+    const sources = new Map();
+    const records = value.records.map(r => {
+      let id = r.id;
+      let suffix = next.get(id) || 1;
+      if (next.has(id)) {
+        do { id = r.id + "-" + (++suffix); } while (reserved.has(id));
+        reserved.add(id);
+      }
+      next.set(r.id, suffix);
+      // Old ordinary marks applied to all matching slices within that project only.
+      if (collisions.has(r.id)) {
+        const parent = byId.get(r.taskId)?.parentId;
+        let project = byId.get(parent);
+        const visited = new Set();
+        while (project?.kind === "project" && !visited.has(project)) {
+          visited.add(project);
+          if (!sources.has(project)) sources.set(project, new Map());
+          const map = sources.get(project);
+          const key = "record:" + r.id;
+          if (!map.has(key)) map.set(key, []);
+          map.get(key).push("record:" + id);
+          project = byId.get(project.parentId);
+        }
+      }
+      if (legacy) {
+        // Only used to recover marks saved by the previous preview build.
+        const slot = JSON.stringify([r.id, r.taskId, r.date, r.start, r.end, !!r.endNextDay, r.content, r.note]);
+        const index = occurrences.get(slot) || 0;
+        occurrences.set(slot, index + 1);
+        remap.set("duplicate:" + slot + ":" + index, "record:" + id);
+      }
+      return id === r.id ? r : { ...r, id };
+    });
+    const nodes = value.nodes.map(n => {
+      if (!n.review) return n;
+      const marks = n.review.marks.flatMap(([key, target]) => {
+        const keys = sources.get(n)?.get(key) ?? [remap.get(key) ?? key];
+        return keys.map(source => [source, target]);
+      });
+      return { ...n, review: { ...n.review, marks } };
+    });
+    return { ...value, records, nodes };
+  }
+
   function normalizeState(value) {
     if (value?.schemaVersion > 3) throw new Error("数据文件来自更新的版本");
     if (value?.schemaVersion !== 3) throw new Error("请在桌面应用中升级旧版数据");
-    return value;
+    return normalizeRecordIds(value);
   }
 
   function create(host) {
@@ -38,7 +98,7 @@ const DailyStorage = (() => {
     }
 
     async function save(current, changes) {
-      const next = { ...current, ...changes };
+      const next = normalizeRecordIds({ ...current, ...changes });
       // 桌面端由主进程合并最新数据，不能用当前窗口的旧快照覆盖其他窗口。
       if (mode === "desktop") {
         await desktop.saveState(changes);
@@ -64,7 +124,7 @@ const DailyStorage = (() => {
     };
   }
 
-  return { create, seedState };
+  return { create, seedState, normalizeRecordIds };
 })();
 
 if (typeof module !== "undefined") module.exports = DailyStorage;

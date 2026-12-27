@@ -2,6 +2,41 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { create, seedState } = require("../core/storage");
 
+test("旧记录重复 ID：同一份数据反复加载、编辑、合并及保存后身份稳定，兼容旧复合标记", async () => {
+  const r = { id: "dup", taskId: "a", date: "2026-01-01", start: "12:00", end: "13:00", content: "甲", note: "" };
+  const legacy = 'duplicate:' + JSON.stringify([r.id,r.taskId,r.date,r.start,r.end,false,r.content,r.note]) + ':1';
+  let raw = JSON.stringify({ ...seedState, records: [r, r, { ...r, id: "dup-2" }],
+    nodes: [{ kind: "project", review: { marks: [[legacy, "node"]] } }] });
+  const store = create({ location: { protocol:"file:" }, localStorage: {
+    getItem: () => raw, setItem: (_, value) => { raw = value; },
+  } });
+  const first = await store.load();
+  assert.deepEqual(await store.load(), first);
+  const ids = first.records.map(record => record.id);
+  assert.equal(new Set(ids).size, 3);
+  assert.equal(ids[0], "dup");
+  assert.equal(ids[2], "dup-2");
+  const records = first.records.map(record => ({ ...record, taskId: "merged", note: "合并来源" }));
+  await store.save(first, { records });
+  const after = await store.load();
+  assert.deepEqual(after.records, records);
+  assert.deepEqual(after.nodes[0].review.marks, [["record:" + ids[1], "node"]]);
+});
+
+test("跨项目重复 ID 按原项目恢复普通标记，父项目保留原来处理过的全部来源", () => {
+  const project = (id, parentId) => ({ kind: "project", id, parentId, review: { marks: [["record:r",id]] } });
+  const nodes = [project("root", "d"), project("p", "root"), project("q", "root"),
+    { id: "a", parentId: "p" }, { id: "b", parentId: "q" }];
+  const records = ["a","b"].map(taskId => ({ id: "r", taskId }));
+  const { normalizeRecordIds } = require("../core/storage");
+  const result = normalizeRecordIds({ nodes, records });
+  const other = "record:" + result.records[1].id;
+  assert.deepEqual(result.nodes[2].review.marks, [[other,"q"]]);
+  assert.deepEqual(result.nodes[1].review.marks, [["record:r","p"]]);
+  assert.deepEqual(result.nodes[0].review.marks, [["record:r","root"],[other,"root"]]);
+  assert.deepEqual(normalizeRecordIds(result), result);
+});
+
 test("主窗口只修改规划，不覆盖小球刚写入的时间片", async () => {
   let saved = structuredClone(seedState);
   const store = create({ dailyWorkStorage: {
