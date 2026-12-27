@@ -17,6 +17,13 @@ const result = migrateV1ToV3(legacy);
 assert.deepEqual(legacy, snapshot);
 assert.deepEqual(result, migrateV1ToV3(legacy));
 assert.deepEqual(result, normalizeV3(result));
+const reviewed = structuredClone(result);
+const review = { aim: "初衷", gain: "", done: false, marks: [["record:r1", "n"]],
+  nodes: [{ id: "n", title: "结果", type: "结果", body: "", tags: "" }] };
+reviewed.nodes.find(n => n.kind === "project").review = review;
+assert.deepEqual(normalizeV3(reviewed), reviewed);
+review.nodes.length = 0;
+assert.throws(() => normalizeV3(reviewed), /项目复盘/);
 assert.deepEqual(result.plans, {});
 const directions = result.nodes.filter((node) => node.kind === "direction");
 assert.deepEqual(directions.map((node) => node.name), ["甲", "乙", "补建"]);

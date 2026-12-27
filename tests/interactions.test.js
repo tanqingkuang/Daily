@@ -89,41 +89,80 @@ test("节奏切换短片阈值、查看当天和导出，切到跟进后不残�
   await page.click("#close-export-modal");
 });
 
-test("项目复盘切换项目、下钻时段并导出思考提示", async () => {
-  const records = [...data.records, { ...data.records[0], id: "project-slice", taskId: "alpha", content: "项目素材" }];
-  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
+async function openDesk() {
   await page.reload();
   await page.click('[data-view="review"]');
-  await page.selectOption("#review-period", "month");
-  const timeRange = [await page.inputValue("#review-start"), await page.inputValue("#review-end")];
   await page.click("#review-project");
-  assert.ok(await page.isHidden("#review-mode"));
-  await page.selectOption("#review-project-picker", "p");
-  assert.equal(await page.inputValue("#review-period"), "full-project");
+  return page.locator("#project-desk");
+}
+
+test("项目复盘：清空多选、拖拽批量关联、保存后仅新增时间片回到未处理", async () => {
+  const records = ["一","二","三"].map(id => ({ ...data.records[0], id, taskId:"alpha", content:"记录"+id }));
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records);
+  const desk = await openDesk();
+  const click = name => desk.getByRole("button", { name, exact:true }).click();
+  await desk.getByLabel("初衷").fill("验证假设");
+  await click("新建成长节点");
+  await desk.getByLabel("标题").fill("结论 <1>");
+  await click("确定");
+  await desk.locator("summary input").check();
+  await click("取消全部勾选");
+  assert.equal(await desk.locator("input:checked").count(),0);
+  const rows = desk.locator(".record");
+  await rows.nth(0).locator("input").check();
+  await rows.nth(1).locator("input").check();
+  await rows.first().dragTo(desk.locator("article"));
+  assert.equal(await rows.count(),1);
+  await click("关联记录 2");
+  assert.match(await desk.locator("dialog").innerText(),/记录一[\s\S]*记录二/);
+  await click("取消");
+  await desk.locator("summary input").check();
+  await click("忽略");
+  await click("保存");
+  await desk.getByText("已保存",{exact:true}).waitFor();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).records,records);
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }),
+    [...records,{ ...records[0],id:"four",content:"新增" }]);
+  await openDesk();
+  assert.equal(await desk.getByLabel("初衷").inputValue(),"验证假设");
+  assert.match(await desk.innerText(),/结论 <1>/);
+  assert.match(await desk.locator(".stats").innerText(),/3\/4/);
+  assert.equal(await rows.count(),1);
+  assert.match(await rows.innerText(),/新增/);
+  await desk.locator("summary").dragTo(desk.locator("article"));
+  await click("关联记录 3");
+  await click("取消");
+  await desk.getByLabel("处理状态").selectOption({label:"全部记录"});
+  assert.equal(await rows.count(),4);
+  await rows.first().getByText("撤销").click();
+  assert.match(await desk.locator(".stats").innerText(),/3\/4/);
+});
+
+test("项目复盘：无时间片也能记录问题、确认忽略、完成及重开，时间复盘独立", async () => {
+  const desk = await openDesk();
+  await desk.getByLabel("得失").fill("待验证");
   await page.click("#review-time-tab");
-  assert.equal(await page.inputValue("#review-period"), "month");
-  assert.deepEqual([await page.inputValue("#review-start"), await page.inputValue("#review-end")], timeRange);
-  assert.ok(await page.isVisible("#review-mode"));
+  await page.selectOption("#review-period","month");
   await page.click("#review-project");
-  assert.equal(await page.inputValue("#review-period"), "full-project");
-  assert.match(await page.innerText(".review-metrics"), /总投入[\s\S]*30min/);
-  const results = page.locator("#review-results");
-  assert.match(await results.innerText(), /分段投入[\s\S]*主要工作项/);
-  const cell = exactCell(results, today + " 至 " + today);
-  const row = cell.locator("xpath=..");
-  assert.equal(await row.getAttribute("aria-expanded"), "false");
-  await cell.dblclick();
-  assert.equal(await row.getAttribute("aria-expanded"), "true");
-  assert.match(await page.innerText("#review-records"), /项目素材/);
-  await page.keyboard.press("Escape");
-  assert.equal(await page.locator("#review-records").count(), 0);
-  await row.press("Enter");
-  assert.equal(await row.getAttribute("aria-expanded"), "true");
-  await row.press("Enter");
-  assert.equal(await row.getAttribute("aria-expanded"), "false");
-  await page.click("#review-export");
-  assert.match(await page.inputValue("#export-markdown"), /项目复盘[\s\S]*思考提示/);
-  await page.click("#close-export-modal");
+  assert.equal(await desk.getByLabel("得失").inputValue(),"待验证");
+  await desk.getByText("新建成长节点").click();
+  await desk.getByLabel("类型").selectOption({ label:"问题" });
+  await desk.getByLabel("标题").fill("为何失败");
+  await desk.getByText("确定").click();
+  await desk.getByText("完成复盘").click();
+  await page.click("#message-dialog [value=cancel]");
+  assert.equal(await desk.locator("summary").count(),1);
+  await desk.getByText("完成复盘").click();
+  await page.click("#message-dialog [value=ok]");
+  await desk.getByText("暂无待复盘项目").waitFor();
+  await page.click("#review-time-tab");
+  assert.equal(await page.inputValue("#review-period"),"month");
+  await openDesk();
+  await desk.getByText("查看已复盘").click();
+  await desk.getByText("重新打开").click();
+  await desk.getByText("为何失败").waitFor();
+  assert.match(await desk.innerText(),/暂无未处理记录/);
+  assert.equal(await desk.getByLabel("得失").inputValue(),"待验证");
 });
 
 test("无时间片跟进仍可查积压并导出，其他视图保留空状态", async () => {

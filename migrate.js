@@ -11,6 +11,20 @@ function validDate(value) {
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
 }
 
+function validReview(review) {
+  if (!review || typeof review.aim !== "string" || typeof review.gain !== "string" ||
+      typeof review.done !== "boolean" || !Array.isArray(review.nodes) || !Array.isArray(review.marks)) return false;
+  const ids = new Set();
+  for (const node of review.nodes) {
+    if (!node || !["结果", "问题"].includes(node.type) ||
+        !["id", "title", "body", "tags"].every(k => typeof node[k] === "string") ||
+        !node.id || !node.title.trim() || ids.has(node.id)) return false;
+    ids.add(node.id);
+  }
+  return review.marks.every(pair => Array.isArray(pair) && pair.length === 2 &&
+    typeof pair[0] === "string" && (pair[1] === null || ids.has(pair[1])));
+}
+
 function validateV3(value) {
   if (value?.schemaVersion > 3) throw new Error("数据文件来自更新的版本");
   const fail = () => { throw new Error("时间片数据格式异常"); };
@@ -23,6 +37,9 @@ function validateV3(value) {
         typeof node.name !== "string" || !node.name.trim() ||
         typeof node.createdAt !== "string" || !Number.isInteger(node.order)) fail();
     byId.set(node.id, node);
+    if (node.kind === "project" && node.review !== undefined && !validReview(node.review)) {
+      throw new Error("项目复盘数据格式异常");
+    }
   }
   const temp = byId.get(TEMP_TASK.id);
   if (!temp?.fixed || temp.name !== TEMP_TASK.name || temp.kind !== "task" ||

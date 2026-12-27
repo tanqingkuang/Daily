@@ -1,6 +1,5 @@
 const DailyReview = (() => {
   const { isSystemTask, displayName } = typeof module !== "undefined" ? require("./work") : DailyWork;
-  const projectReview = typeof module !== "undefined" ? require("./review-project") : DailyProjectReview;
   const activity = typeof module !== "undefined" ? require("./review-activity") : DailyActivity;
   const { byMinutes } = typeof module !== "undefined" ? require("./reports") : DailyReports;
   const { recordEndLabel, formatDetailedDuration } = typeof module !== "undefined" ? require("./time") : DailyTime;
@@ -8,10 +7,10 @@ const DailyReview = (() => {
   const duration = minutes => minutes > 0 && minutes < 0.5 ? "<1min" : formatDetailedDuration(Math.round(minutes));
   const share = (minutes, base) => base ? (minutes * 100 / base).toFixed(1) + "%" : "—";
 
-  function rangeError({ start, end }, fullProject = false) {
+  function rangeError({ start, end }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
         !Number.isFinite(Date.parse(end) - Date.parse(start)) || start > end) return "请选择有效的起止日期";
-    return !fullProject && Date.parse(end) - Date.parse(start) >= 3660 * 86400000 ? "单次复盘最多 3660 天，请缩短日期范围" : "";
+    return Date.parse(end) - Date.parse(start) >= 3660 * 86400000 ? "单次复盘最多 3660 天，请缩短日期范围" : "";
   }
 
   function calendar(range) {
@@ -44,10 +43,8 @@ const DailyReview = (() => {
   function build(summary, options) {
     const { range, total, byRecord, groups } = summary;
     const { mode, level, notes, filters, content, parentShare = true, detailId = null } = options;
-    const error = rangeError(range, options.fullProject);
+    const error = rangeError(range);
     if (error) throw new RangeError(error);
-    if (mode === "project") return { range, mode, ...projectReview.build(summary, options,
-      { calendar, dailyTrend, duration, share, recordSection }) };
     if (mode === "rhythm" || mode === "follow") {
       const dates = calendar(range);
       const report = activity[mode](summary, options, dates, duration, share);
@@ -193,11 +190,7 @@ const DailyReview = (() => {
         r.content, duration(byRecord.get(r)), ...(notes ? [r.note] : [])] })) };
   }
 
-  function markdown(report) {
-    return report.mode === "project" ? projectReview.markdown(report, formatMarkdown) : formatMarkdown(report);
-  }
-
-  function formatMarkdown({ range, metrics, sections, trend, rule, title = "时间复盘" }) {
+  function markdown({ range, metrics, sections, trend, rule, title = "时间复盘" }) {
     const lines = ["# " + title, "", range.start + " 至 " + range.end, "",
       metrics.map(([key, value]) => key + "：" + value).join(" · "), "",
       rule || "工时按重叠时段分摊，日均按有记录的天数计算。"];

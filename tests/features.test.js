@@ -75,69 +75,30 @@ test("时间分配分组汇总工作内容，截断时保留完整提示", () =>
   assert.equal(task.cells.at(-1), "字".repeat(90) + "；复核");
 });
 
-test("项目复盘汇总子项目，保留跨项目分摊并按周或月分段", () => {
-  const projectReview = require("../core/review-project");
-  const review = require("../core/review");
-  const nodes = [...activityNodes,
-    { kind: "project", id: "q", name: "子项目", parentId: "p", archived: true },
-    { kind: "task", id: "c", name: "子项", parentId: "q" },
-    { kind: "task", id: "e", name: "第四项", parentId: "q" },
-  ];
-  const records = [
-    { ...entry("09:00", "10:00"), taskId: "a", content: "评审记录" },
-    { ...entry("09:00", "10:00"), taskId: "task-temp", content: "其他项目内容" },
-    { ...entry("10:00", "11:00"), taskId: "c", content: "子项目记录", note: "明细备注" },
-    { ...entry("11:00", "11:20"), taskId: "b" },
-    { ...entry("11:20", "11:30"), taskId: "e" },
-    { ...entry("09:00", "10:00"), taskId: "c", date: next },
-    { ...entry("09:00", "10:00"), taskId: "b", date: "2025-01-06" },
-  ];
-  const state = { nodes, records };
-  const work = create(state);
-  const range = { start: day, end: "2025-01-06" };
-  assert.deepEqual(projectReview.fullRange(records, work.nodePath, "p", next), range);
-  assert.deepEqual(projectReview.fullRange(records, work.nodePath, "p", "2025-01-07"), { ...range, end: "2025-01-07" });
-  assert.equal(projectReview.fullRange(records, work.nodePath, "absent", next), null);
-  assert.equal(projectReview.defaultGrain({ start: "2025-01-01", end: "2025-04-22" }), "week");
-  assert.equal(projectReview.defaultGrain({ start: "2025-01-01", end: "2025-04-23" }), "month");
-
-  const options = { mode: "project", state, work, projectId: "p", notes: true, detailId: "segment:" + day };
-  const report = reviewFixture(nodes, records, range, options);
-  assert.deepEqual(report.metrics.map(([, value]) => value), ["4h", day + " 至 2025-01-06", 3, 6, 4, "88.9%"]);
-  assert.equal(report.trend.type, "bar");
-  assert.deepEqual(report.trend.points.map(p => p.values[0]), [3, 1]);
-  assert.deepEqual(report.sections[0].rows[0].cells,
-    [day + " 至 2025-01-05", "3h", "85.7%", 5, "子项目 / 子项、评审、答疑"]);
-  assert.deepEqual(report.sections[1].rows.find(row => row.detailKey === "node:q").cells,
-    ["子项目", "2h10min", "54.2%", 3]);
-  assert.equal(report.sections[2].rows.length, 6);
-  assert.ok(report.sections[3].rows.some(row => row.cells.at(-1) === "明细备注"));
-  const monthly = reviewFixture(nodes, records, range, { ...options, grain: "month" });
-  assert.deepEqual(monthly.sections[0].rows.map(row => row.cells.slice(0, 2)),
-    [[day + " 至 " + day, "2h"], [next + " 至 2025-01-06", "2h"]]);
-
-  const md = review.markdown(report);
-  assert.match(md, /^# 项目复盘 · 研发 \/ 项目/);
-  assert.match(md, /工作内容时间线[\s\S]*子项目记录/);
-  assert.match(md, /## 思考提示（可选填写）\n\n### 这段时间的预期\n\n### 实际产出\n\n### 这些投入是否值得，有没有更好的工作方式$/);
-  assert.doesNotMatch(md, /结论|其他项目内容|明细备注/);
+test("项目复盘含子项目，跨项目工时分摊，父子复盘进度相互独立", () => {
+  const desk = require("../core/project-desk");
+  const state = {
+    nodes: [...activityNodes, { kind: "project", id: "q", name: "子项目", parentId: "p" },
+      { kind: "task", id: "c", parentId: "q", name: "调研" }],
+    records: ["c", "outside"].map(taskId => ({ id: taskId, taskId, start: "09:00", end: "10:00", date: day })),
+  };
+  state.nodes[1] = { ...state.nodes[1], review: { marks: [["record:c",null],["task:a","node"]] } };
+  const [parent,child] = desk.collect(state,create(state));
+  assert.equal(parent.minutes,30);
+  assert.deepEqual(desk.progress(parent),[[2,3],[1,1]]);
+  assert.deepEqual(desk.progress(child),[[0,1],[0,1]]);
 });
 
-test("项目时间线预览限制 200 条，Markdown 保留更早的记录", () => {
-  const records = [
-    { ...entry("09:00", "10:00"), taskId: "a", content: "最早素材" },
-    ...Array.from({ length: 200 }, (_, i) => ({
-      ...entry("10:00", "11:00"), taskId: "b", date: next, content: "后续素材 " + i,
-    })),
-  ];
-  const state = { nodes: activityNodes, records };
-  const report = reviewFixture(activityNodes, records, { start: day, end: next },
-    { mode: "project", state, work: create(state), projectId: "p" });
-  const timeline = report.sections[2];
-  assert.equal(timeline.previewLimit, 200);
-  assert.equal(timeline.rows.length, 201);
-  assert.doesNotMatch(timeline.rows.slice(-timeline.previewLimit).flatMap(row => row.cells).join(), /最早素材/);
-  assert.match(require("../core/review").markdown(report), /最早素材[\s\S]*后续素材 199/);
+test("忽略、关联和无时间片工作项新增记录后只需处理新记录", () => {
+  const desk = require("../core/project-desk");
+  const state = { nodes: [...activityNodes], records: [] };
+  state.nodes[1] = { ...state.nodes[1], review: { marks: [["record:r",null],["record:s","node"],["task:b",null]] } };
+  const record = { start:"09:00", end:"10:00", date:day, taskId:"a" };
+  state.records.push({ ...record,id:"r" },{ ...record,id:"s" });
+  const progress = () => desk.progress(desk.collect(state,create(state))[0]);
+  assert.deepEqual(progress(),[[2,2],[2,2]]);
+  state.records.push({ ...record,id:"new" },{ ...record,id:"other",taskId:"b" });
+  assert.deepEqual(progress(),[[0,2],[2,4]]);
 });
 
 test("节奏分开计算同项目、跨项目、相接同项以及跨日，空白日不补零次切换", () => {
