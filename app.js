@@ -908,6 +908,10 @@ let reviewChart;
 const projectDesk = ProjectDesk.create(document.getElementById("project-desk"), {
   escape: escapeHtml, confirm: message => showMessage(message, true),
   async save(project, review, edits) {
+    if (refreshWaiting) {
+      await showMessage("工作记录刚有更新，请重新操作。");
+      return false;
+    }
     if (!state.nodes.includes(project)) return false;
     if (!review && !project.review && !edits.length) return true;
     const updated = { ...project, review };

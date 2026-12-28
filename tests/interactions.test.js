@@ -558,6 +558,43 @@ test("成长复盘：改关系不覆盖另一条，弹窗期间数据更新后�
   await growth.locator('[data-node="a"][title*="改名后"]').waitFor();
 });
 
+test("成长复盘：连按回车或双击只断开一条关系，标记解决保留筛选，数据待刷新时重新打开复盘有正确提示", async () => {
+  const review = { aim: "初衷", gain: "", done: true, marks: [] };
+  const growth = await seedGrowth([["a", "甲"], ["b", "乙"], ["c", "丙"], ["d", "丁"], ["e", "戊"], ["q", "疑问", { type: "问题", solved: false }]],
+    ["b", "c", "d", "e"].map(to => ({ type: "演进", from: "a", to, why: to })),
+    { nodes: data.nodes.map(n => n.id === "p" ? { ...n, review } : n) });
+  const aside = growth.locator("aside");
+  await growth.locator("article").filter({ hasText: "甲" }).click();
+  const first = aside.locator("[data-unlink]").first();
+  await first.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => state.growth.edges.length === 3);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  assert.equal(readFile().growth.edges.length, 3);
+  await first.dblclick();
+  await page.waitForTimeout(300);
+  assert.equal(readFile().growth.edges.length, 2);
+
+  await growth.getByLabel("节点范围").selectOption("open");
+  await growth.locator("article .growth-toggle").click();
+  await growth.getByText("没有符合条件的节点").waitFor();
+  assert.equal(await growth.getByLabel("节点范围").inputValue(), "open");
+
+  const desk = page.locator("#project-desk");
+  await page.click("#review-project");
+  await button(desk, "查看已复盘").click();
+  await page.evaluate(async () => {
+    const task = { ...state.nodes.find(n => n.id === "alpha"), id: "late", name: "小球新建" };
+    await window.dailyWorkStorage.saveState({ nodes: [...state.nodes, task],
+      records: [...state.records, { ...state.records[0], id: "late-record", taskId: "late" }] });
+    void refreshFromStorage();
+  });
+  await desk.locator("dialog [data-do=pick]").click();
+  await page.locator("#message-dialog").getByText(/刚有更新/).waitFor();
+  await page.click("#message-dialog [value=ok]");
+});
+
 test("图谱：有关系时默认显示，单击看来路，双击进入组成，保存后留在原处，与列表共用选中", async () => {
   const nodes = [["a", "甲", { formed: "2024Q1" }], ["b", "乙", { formed: "2025Q1", tags: ["标签一"] }], ["x", "总结", { formed: "2025Q4" }],
     ["y", "另一个总结", { formed: "2026Q1" }], ["q", "悬而未决", { type: "问题", solved: false, formed: "2026Q2" }], ["z", "无关", { formed: "2025" }]];

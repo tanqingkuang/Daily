@@ -214,13 +214,14 @@ const DailyGrowth = (() => {
     }
 
     // 重画会换掉按钮，记下焦点所在的那个，重画后找回；它已不在时落到详情栏。
+    // 「断开」按序号编号，重画后同号的是下一条关系，不找回，免得连按回车接着断开。
     const focusKey = el => JSON.stringify([el.closest("[data-id]")?.dataset.id, el.className, { ...el.dataset }]);
     function draw() {
       const active = document.activeElement;
       const area = active?.closest("#growth-desk :is(aside, .growth-grid)");
       const key = area && focusKey(active);
       redraw();
-      if (area) ([...area.querySelectorAll("button")].find(el => focusKey(el) === key) ?? find("aside")).focus({ preventScroll: true });
+      if (area) ([...area.querySelectorAll("button")].find(el => el.dataset.unlink === undefined && focusKey(el) === key) ?? find("aside")).focus({ preventScroll: true });
     }
 
     function redraw() {
@@ -312,9 +313,10 @@ const DailyGrowth = (() => {
       try {
         if (!await save(changes)) return false;
         if (dialog.open) dialog.close();
+        const moved = id !== selectedId;
         selectedId = id;
         refresh();
-        if (id && !graphMode) select(id);
+        if (id && moved && !graphMode) select(id);
         return true;
       } finally { busy = false; }
     }
@@ -478,7 +480,7 @@ const DailyGrowth = (() => {
       const node = byId(selectedId);
       if (!node) return;
       if (data.main !== undefined) return persist(nodeChanges({ ...node, mainId: data.main }));
-      if (data.unlink !== undefined) return persist(unlink(state.growth, state.growth.edges[data.unlink]));
+      if (data.unlink !== undefined) return event.detail > 1 ? undefined : persist(unlink(state.growth, state.growth.edges[data.unlink]));
       if (data.editEdge !== undefined) return relation(node, state.growth.edges[data.editEdge]);
       if (data.growthAction === "near" || data.growthAction === "expand") return graph.open(node.id, data.growthAction === "near");
       if (data.growthAction === "edit") return edit(node);
