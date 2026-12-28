@@ -11,7 +11,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "daily-interactions-"));
 const file = path.join(dir, "fixture.json");
 const today = todayString();
 const data = {
-  schemaVersion: 3, plans: { [today]: [] },
+  schemaVersion: 4, growth: { nodes: [], edges: [] }, plans: { [today]: [] },
   nodes: [TEMP_TASK, ...[
     ["direction", "d", null], ["project", "p", "d"], ["task", "alpha", "p"], ["task", "beta", null],
   ].map(([kind, id, parentId]) => ({ kind, id, parentId, name: id, order: 1, createdAt: new Date().toISOString() }))],
@@ -269,6 +269,269 @@ test("项目复盘：清空多选、拖拽批量关联、保存后仅新增时�
   assert.equal(await rows.count(),4);
   await rows.first().getByText("撤销").click();
   assert.match(await desk.locator(".stats").innerText(),/3\/4/);
+});
+
+const readFile = () => JSON.parse(fs.readFileSync(file));
+async function openGrowth() {
+  await page.reload();
+  await page.click('[data-view="review"]');
+  await page.click("#review-growth");
+  return page.locator("#growth-desk");
+}
+
+test("一条记录可关联多个节点，处理过的靠搜索或全部记录找回，忽略不清掉已有关联", async () => {
+  const records = ["一", "二"].map(id => ({ ...data.records[0], id, taskId: "alpha", content: "记录" + id }));
+  await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records);
+  const desk = await openDesk();
+  const add = async title => {
+    await desk.getByText("新建成长节点").click();
+    await desk.getByLabel("标题").fill(title);
+    await desk.getByText("确定").click();
+  };
+  const rows = desk.locator(".record");
+  await rows.first().locator("input").check();
+  await add("甲结论");
+  await add("乙结论");
+  assert.equal(await rows.count(), 1);
+  const search = desk.getByLabel("搜索工作记录");
+  await search.pressSequentially("记录一");
+  assert.equal(await search.evaluate(el => el === document.activeElement), true);
+  assert.equal(await rows.count(), 1);
+  await rows.first().dragTo(desk.locator("article").nth(1));
+  await search.fill("没有这条");
+  await desk.getByText("没有符合条件的记录").waitFor();
+  await search.fill("");
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.innerText(), /记录二/);
+  await desk.getByLabel("处理状态").selectOption({ label: "全部记录" });
+  assert.match(await rows.first().innerText(), /已关联 2/);
+  await rows.first().locator("input").check();
+  await rows.nth(1).locator("input").check();
+  await desk.getByText("忽略", { exact: true }).click();
+  await saveDesk(desk);
+  const { nodes, growth } = readFile();
+  assert.deepEqual(nodes.find(n => n.id === "p").review.marks,
+    [["record:一", growth.nodes.map(n => n.id)], ["record:二", []]]);
+  assert.deepEqual(growth.nodes.map(n => [n.title, n.projectId]), [["甲结论", "p"], ["乙结论", "p"]]);
+});
+
+test("成长复盘：新建、查找、标记解决，项目复盘的旧草稿不覆盖这里的修改", async () => {
+  const node = { id: "g", type: "问题", title: "为何漂移", body: "", tags: ["标定"], projectId: "p", formed: "", solved: false };
+  await page.evaluate(nodes => window.dailyWorkStorage.saveState({ growth: { nodes, edges: [] } }),
+    [node, { ...node, id: "h", title: "别处改过", tags: [] }]);
+  const desk = await openDesk();
+  await desk.locator("article").first().getByTitle("编辑节点").click();
+  await desk.getByLabel("描述").fill("项目里补充");
+  await desk.getByText("确定").click();
+  await page.click("#review-growth");
+  const growth = page.locator("#growth-desk");
+  const cards = growth.locator("article");
+  await growth.getByRole("button", { name: "新建成长节点" }).click();
+  await growth.getByLabel("标题").fill("方法 <b>边界</b>");
+  await growth.locator("dialog").getByLabel("标签").fill("验证、方法，验证");
+  await growth.getByLabel("形成时间").fill("2026q4");
+  await growth.getByText("确定").click();
+  await growth.locator("dialog").waitFor({ state: "hidden" });
+  assert.deepEqual((({ id, ...rest }) => rest)(readFile().growth.nodes[2]), { type: "结果", title: "方法 <b>边界</b>", body: "",
+    tags: ["验证", "方法"], projectId: null, formed: "2026Q4" });
+  await cards.filter({ hasText: "别处改过" }).getByText("标记已解决").click();
+  await cards.filter({ hasText: "别处改过" }).getByText("重新打开").waitFor();
+  assert.equal(readFile().growth.nodes[1].solved, true);
+  const range = growth.getByLabel("节点范围");
+  await range.selectOption({ label: "未解决" });
+  assert.deepEqual(await cards.count(), 1);
+  assert.match(await cards.innerText(), /为何漂移/);
+  await range.selectOption({ label: "全部" });
+  await growth.getByLabel("搜索成长节点").pressSequentially("边界 2026");
+  assert.equal(await cards.count(), 1);
+  assert.match(await cards.innerText(), /不属于任何项目/);
+  await page.click("#review-project");
+  await saveDesk(desk);
+  const nodes = readFile().growth.nodes;
+  assert.equal(nodes[0].body, "项目里补充");
+  assert.equal(nodes[1].solved, true);
+  assert.equal(nodes.length, 3);
+  await openGrowth();
+  assert.equal(await cards.count(), 3);
+});
+
+test("成长复盘：两处改了同一个节点时先确认，来源项目不能直接删除，依据可回看", async () => {
+  const node = { id: "g", type: "结果", title: "结论", body: "", tags: [], projectId: "p", formed: "" };
+  await page.evaluate(({ node, nodes, records }) => window.dailyWorkStorage.saveState({ nodes, records, growth: { nodes: [node], edges: [] } }),
+    { node, records: [{ ...data.records[0], taskId: "alpha" }], nodes: data.nodes.map(n => n.id === "p" ?
+      { ...n, review: { aim: "", gain: "", done: false, marks: [["record:r", ["g"]]] } } : n) });
+  const growth = await openGrowth();
+  assert.match(await growth.locator("article").innerText(), /依据 1/);
+  await growth.locator("article button").first().click();
+  assert.match(await growth.locator("aside").innerText(), /会议/);
+  await page.click("#review-project");
+  const desk = page.locator("#project-desk");
+  await desk.getByTitle("编辑节点").click();
+  await desk.getByLabel("标题").fill("草稿标题");
+  await desk.getByText("确定").click();
+  await page.click("#review-growth");
+  await growth.getByRole("button", { name: "编辑", exact: true }).click();
+  await growth.getByLabel("标题").fill("新标题");
+  await growth.getByText("确定").click();
+  await growth.locator("dialog").waitFor({ state: "hidden" });
+  await page.click("#review-project");
+  await desk.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByText(/已在其他位置更新/).waitFor();
+  await page.click("#message-dialog [value=cancel]");
+  assert.equal(readFile().growth.nodes[0].title, "新标题");
+  await page.evaluate(() => { void deleteTreeNode({ ...state.nodes.find(n => n.id === "p"), review: undefined }); });
+  await page.getByText(/成长节点，请归档保留/).waitFor();
+  await page.click("#message-dialog [value=ok]");
+});
+
+const seedGrowth = async (nodes, edges = [], extra = {}) => {
+  await page.evaluate(changes => window.dailyWorkStorage.saveState(changes), { ...extra, growth: { edges, nodes:
+    nodes.map(([id, title, fields]) => ({ id, type: "结果", title, body: "", tags: [], projectId: null, formed: "", ...fields })) } });
+  const growth = await openGrowth();
+  const list = growth.getByRole("button", { name: "列表", exact: true });
+  if (await list.count()) await list.click();
+  return growth;
+};
+const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+test("成长关系：一次连多个组成、改说明、换主要归属、断开，重开后仍在，绕圈时留在弹窗提示", async () => {
+  const growth = await seedGrowth([["a", "甲"], ["b", "乙"], ["x", "总结 <1>"], ["y", "另一个总结"]]);
+  const card = title => growth.locator("article").filter({ hasText: title });
+  const aside = growth.locator("aside"), dialog = growth.locator("dialog");
+  await card("总结 <1>").click();
+  await button(aside, "添加关系").click();
+  await dialog.getByLabel("关系", { exact: true }).selectOption({ label: "组成：所选节点是这里的一部分" });
+  await dialog.getByLabel("查找节点").fill("甲");
+  await dialog.getByRole("checkbox", { name: /甲/ }).check();
+  await dialog.getByLabel("查找节点").fill("乙");
+  await dialog.getByRole("checkbox", { name: /乙/ }).check();
+  await dialog.getByLabel("为什么").fill("共同支撑");
+  await button(dialog, "确定").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(readFile().growth.edges, [{ type: "组成", from: "a", to: "x", why: "共同支撑" }, { type: "组成", from: "b", to: "x", why: "共同支撑" }]);
+  await aside.getByRole("button", { name: "甲", exact: true }).first().click();
+  await button(aside, "添加关系").click();
+  await dialog.getByLabel("关系", { exact: true }).selectOption({ label: "归属：这里是所选节点的一部分" });
+  await dialog.getByRole("checkbox", { name: /另一个总结/ }).check();
+  await button(dialog, "确定").click();
+  await dialog.waitFor({ state: "hidden" });
+  await button(aside, "设为主要归属").click();
+  await page.waitForFunction(() => state.growth.nodes[0].mainId === "y");
+  await button(aside, "添加关系").click();
+  await dialog.getByLabel("关系", { exact: true }).selectOption({ label: "组成：所选节点是这里的一部分" });
+  await dialog.getByRole("checkbox", { name: /总结 <1>/ }).check();
+  await button(dialog, "确定").click();
+  await dialog.getByRole("alert").getByText(/绕成圈/).waitFor();
+  await button(dialog, "取消").click();
+  assert.equal(readFile().growth.edges.length, 3);
+  await aside.getByRole("button", { name: /断开.*另一个总结/ }).click();
+  await page.waitForFunction(() => state.growth.edges.length === 2);
+  assert.equal(readFile().growth.nodes[0].mainId, undefined);
+  await openGrowth();
+});
+
+test("删除和合并成长节点：先看影响再确认，取消不改动，依据跟着转移或回到未处理", async () => {
+  const marks = [["record:r", ["a"]]];
+  const extra = { records: [{ ...data.records[0], taskId: "alpha" }],
+    nodes: data.nodes.map(n => n.id === "p" ? { ...n, review: { aim: "", gain: "", done: false, marks } } : n) };
+  const growth = await seedGrowth([["a", "甲"], ["b", "乙"], ["c", "丙"]], [{ type: "演进", from: "a", to: "c", why: "" }], extra);
+  const dialog = growth.locator("dialog"), aside = growth.locator("aside");
+  const review = () => readFile().nodes.find(n => n.id === "p").review;
+  await growth.locator("article").filter({ hasText: "甲" }).click();
+  await button(aside, "合并").click();
+  await dialog.getByRole("radio", { name: "乙" }).check();
+  await dialog.getByRole("radio", { name: /保留.*乙/ }).check();
+  await button(dialog, "取消").click();
+  assert.equal(readFile().growth.nodes.length, 3);
+  await button(aside, "合并").click();
+  await dialog.getByRole("radio", { name: "乙" }).first().check();
+  await dialog.getByRole("radio", { name: /保留.*乙/ }).check();
+  await button(dialog, "确定").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(review().marks, [["record:r", ["b"]]]);
+  assert.deepEqual(readFile().growth.edges, [{ type: "演进", from: "b", to: "c", why: "" }]);
+  assert.match(await aside.innerText(), /乙[\s\S]*合并自「甲」/);
+  await button(aside, "删除").click();
+  assert.match(await dialog.innerText(), /丙[\s\S]*不能撤销/);
+  await button(dialog, "取消").click();
+  assert.equal(readFile().growth.nodes.length, 2);
+  await button(aside, "删除").click();
+  await button(dialog, "删除").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(readFile().growth, { nodes: [readFile().growth.nodes[0]], edges: [] });
+  assert.deepEqual(review().marks, []);
+});
+
+test("图谱：有关系时默认显示，单击看来路，双击进入组成，保存后留在原处，与列表共用选中", async () => {
+  const nodes = [["a", "甲", { formed: "2024Q1" }], ["b", "乙", { formed: "2025Q1", tags: ["标签一"] }], ["x", "总结", { formed: "2025Q4" }],
+    ["y", "另一个总结", { formed: "2026Q1" }], ["q", "悬而未决", { type: "问题", solved: false, formed: "2026Q2" }], ["z", "无关", { formed: "2025" }]];
+  const edges = [["演进", "a", "b"], ["组成", "b", "x"], ["组成", "b", "y"], ["演进", "x", "q"]].map(([type, from, to]) => ({ type, from, to, why: "" }));
+  await seedGrowth(nodes, edges);
+  const growth = await openGrowth();
+  const node = title => growth.locator(".growth-graph").getByRole("button", { name: new RegExp("· " + title + "( ·|$)") });
+  const aside = growth.locator("aside");
+  // 画布在下一帧才重绘，读取前先等这一帧。
+  const painted = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await button(growth, "图谱").getAttribute("aria-pressed"), "true");
+  await node("甲").waitFor();
+  assert.equal(await growth.locator(".growth-graph [data-node]").count(), 6);
+  await node("乙").click();
+  await painted();
+  assert.match(await aside.innerText(), /乙[\s\S]*归属[\s\S]*来路[\s\S]*甲/);
+  assert.match(await node("无关").getAttribute("class"), /dim/);
+  assert.doesNotMatch(await node("甲").getAttribute("class"), /dim/);
+  await button(growth, "先看高层").click();
+  await painted();
+  assert.deepEqual((await growth.locator(".growth-graph [data-node]").evaluateAll(all => all.map(el => el.dataset.node))).sort(), ["q", "x", "y", "z"]);
+  await node("总结").dblclick();
+  await node("甲").waitFor();
+  await painted();
+  assert.equal(await node("无关").count(), 0);
+  await node("乙").click();
+  await button(aside, "编辑").click();
+  await growth.getByLabel("描述").fill("改过");
+  await button(growth.locator("dialog"), "确定").click();
+  await growth.locator("dialog").waitFor({ state: "hidden" });
+  await painted();
+  assert.equal(await node("无关").count(), 0);
+  assert.equal(await node("乙").getAttribute("aria-pressed"), "true");
+  await button(growth, "列表").click();
+  assert.equal(await growth.locator("article.selected").innerText().then(text => /乙/.test(text)), true);
+  await button(growth, "图谱").click();
+  await button(growth, "全部铺开").click();
+  await page.keyboard.press("Escape");
+  await growth.getByLabel("搜索成长节点").fill("标签一");
+  await painted();
+  assert.match(await node("甲").getAttribute("class"), /dim/);
+  assert.doesNotMatch(await node("乙").getAttribute("class"), /dim/);
+});
+
+test("图谱：超过 30 张先看高层，从详情跳到收起的节点时显示它的周围", async () => {
+  const nodes = [["x", "总结"], ["q", "悬而未决", { type: "问题", solved: false }], ...Array.from({ length: 32 }, (_, i) => ["n" + i, "部分" + i])];
+  const edges = Array.from({ length: 32 }, (_, i) => ({ type: "组成", from: "n" + i, to: "x", why: "" }));
+  await seedGrowth(nodes, [...edges, { type: "演进", from: "n5", to: "q", why: "" }]);
+  const growth = await openGrowth();
+  const cards = growth.locator(".growth-graph [data-node]");
+  await cards.first().waitFor();
+  assert.equal(await cards.count(), 2);
+  await button(growth.locator("aside"), "悬而未决").click();
+  await growth.locator("aside").getByRole("button", { name: "部分5", exact: true }).click();
+  await growth.getByText(/以『部分5』为中心/).waitFor();
+  assert.equal(await growth.locator('.growth-graph [data-node="n5"]').getAttribute("aria-pressed"), "true");
+  await button(growth, "退出").click();
+  await page.waitForFunction(() => document.querySelectorAll(".growth-graph [data-node]").length === 2);
+});
+
+test("项目复盘有未保存草稿时，不能删除或合并成长节点", async () => {
+  const growth = await seedGrowth([["a", "甲"]]);
+  await page.click("#review-project");
+  await page.locator("#project-desk").getByLabel("得失").fill("草稿");
+  await page.click("#review-growth");
+  await growth.locator("article").first().click();
+  await button(growth.locator("aside"), "删除").click();
+  await page.getByText(/未保存的修改，请先保存/).waitFor();
+  await page.click("#message-dialog [value=ok]");
+  assert.equal(await growth.locator("dialog").isVisible(), false);
 });
 
 test("项目复盘：无时间片也能记录问题、确认忽略、完成及重开，时间复盘独立", async () => {

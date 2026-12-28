@@ -82,7 +82,7 @@ test("项目复盘含子项目，跨项目工时分摊，父子复盘进度相�
       { kind: "task", id: "c", parentId: "q", name: "调研" }],
     records: ["c", "outside"].map(taskId => ({ id: taskId, taskId, start: "09:00", end: "10:00", date: day })),
   };
-  state.nodes[1] = { ...state.nodes[1], review: { marks: [["record:c",null],["task:a","node"]] } };
+  state.nodes[1] = { ...state.nodes[1], review: { marks: [["record:c",[]],["task:a",["node"]]] } };
   const [parent,child] = desk.collect(state,create(state));
   assert.equal(parent.minutes,30);
   assert.deepEqual(desk.progress(parent),[[2,3],[1,1]]);
@@ -92,7 +92,7 @@ test("项目复盘含子项目，跨项目工时分摊，父子复盘进度相�
 test("忽略、关联和无时间片工作项新增记录后只需处理新记录", () => {
   const desk = require("../core/project-desk");
   const state = { nodes: [...activityNodes], records: [] };
-  state.nodes[1] = { ...state.nodes[1], review: { marks: [["record:r",null],["record:s","node"],["task:b",null]] } };
+  state.nodes[1] = { ...state.nodes[1], review: { marks: [["record:r",[]],["record:s",["node","other"]],["task:b",[]]] } };
   const record = { start:"09:00", end:"10:00", date:day, taskId:"a" };
   state.records.push({ ...record,id:"r" },{ ...record,id:"s" });
   const progress = () => desk.progress(desk.collect(state,create(state))[0]);
@@ -767,4 +767,158 @@ test("多级项目路径、录入分组、待办排序和统计", () => {
   assert.equal(summarize(records, work.nodePath, range, filters).total, 30);
   nodes.find(node => node.id === "二级").archived = true;
   assert.equal(work.archivedAncestor(nodes.find(node => node.id === "深层任务")).id, "二级");
+});
+
+test("成长节点按文字、标签和解决状态查找，保存时只替换改过的节点", () => {
+  const growth = require("../core/growth");
+  const nodes = [
+    { id: "a", type: "结果", title: "Kalman 调参", body: "", tags: ["滤波"], projectId: "p", formed: "2025Q3" },
+    { id: "b", type: "问题", title: "低温漂移", body: "", tags: ["标定", "滤波"], projectId: null, formed: "", solved: false },
+    { id: "c", type: "问题", title: "安装误差", body: "已定位", tags: [], projectId: "p", formed: "", solved: true },
+  ];
+  const projectName = id => id ? "导航 / 融合" : "";
+  const ids = options => growth.filter(nodes, { query: "", tag: "", status: "", projectName, ...options }).map(n => n.id).join("");
+  assert.equal(ids({}), "abc");
+  assert.equal(ids({ query: " kalman  导航 " }), "a");
+  assert.equal(ids({ query: "2025q3" }), "a");
+  assert.equal(ids({ tag: "滤波" }), "ab");
+  assert.deepEqual(["result", "question", "open", "solved"].map(status => ids({ status })), ["a", "bc", "b", "c"]);
+  assert.deepEqual(growth.parseTags(" 甲、乙，甲, ,丙"), ["甲", "乙", "丙"]);
+  const changed = { ...nodes[1], solved: true };
+  const added = { ...nodes[0], id: "d" };
+  assert.deepEqual(growth.merge(nodes, [added, changed]), [nodes[0], changed, nodes[2], added]);
+  assert.equal(nodes[1].solved, false);
+});
+
+const growthNode = (id, fields = {}) => ({ id, type: "结果", title: id, body: "", tags: [], projectId: null, formed: "", ...fields });
+const relation = (type, from, to, why = "") => ({ type, from, to, why });
+
+test("成长关系：重复只更新说明，自连、绕圈和问题作整体都整批拒绝，不改原数据", () => {
+  const growth = require("../core/growth");
+  const base = { nodes: ["a", "b", "c"].map(id => growthNode(id)).concat(growthNode("q", { type: "问题", solved: false })),
+    edges: [relation("演进", "a", "b"), relation("组成", "b", "c"), relation("对照", "a", "c", "旧")] };
+  const before = structuredClone(base);
+  const edges = list => growth.link(base, list).growth?.edges;
+  assert.deepEqual(edges([relation("对照", "c", "a", "新")]).map(e => [e.type, e.from, e.to, e.why]).at(-1).at(-1), "新");
+  assert.equal(edges([relation("对照", "c", "a", "新")]).length, 3);
+  assert.equal(edges([relation("演进", "b", "q"), relation("组成", "q", "c")]).length, 5);
+  for (const bad of [relation("演进", "a", "a"), relation("演进", "b", "a"), relation("组成", "c", "b"),
+    relation("组成", "a", "q"), relation("演进", "a", "没有")]) {
+    const result = growth.link(base, [relation("相关", "a", "q"), bad]);
+    assert.ok(result.error, JSON.stringify(bad));
+    assert.equal(result.growth, undefined);
+  }
+  assert.ok(edges([relation("组成", "b", "a")]));
+  assert.deepEqual(base, before);
+  assert.deepEqual([...growth.ancestors(base, "c")].sort(), ["a", "b"]);
+});
+
+test("一个结果可属于多处：主要归属默认最早，断开后由剩下的接替", () => {
+  const growth = require("../core/growth");
+  const base = { nodes: [growthNode("a"), growthNode("x"), growthNode("y")],
+    edges: [relation("组成", "a", "x"), relation("组成", "a", "y")] };
+  assert.deepEqual(growth.owners(base, "a"), ["x", "y"]);
+  assert.equal(growth.mainOwner(base, "a"), "x");
+  const chosen = { ...base, nodes: [growthNode("a", { mainId: "y" }), ...base.nodes.slice(1)] };
+  assert.equal(growth.mainOwner(chosen, "a"), "y");
+  const after = growth.unlink(chosen, chosen.edges[1]).growth;
+  assert.equal(growth.mainOwner(after, "a"), "x");
+  assert.ok(!("mainId" in after.nodes[0]));
+});
+
+function growthState() {
+  const project = (id, marks) => ({ id, kind: "project", review: { aim: "", gain: "", done: true, marks } });
+  return { nodes: [project("p", [["record:1", ["a"]], ["record:2", ["a", "b"]], ["record:3", []]]),
+    project("q", [["record:1", ["a"]], ["record:4", ["b"]]]), project("other", [["record:9", ["c"]]])],
+  growth: { nodes: [growthNode("a", { tags: ["甲", "乙"], body: "甲的描述", formed: "2025", projectId: "p" }),
+    growthNode("b", { tags: ["乙", "丙"], body: "原描述" }), growthNode("c", { mainId: "a" }), growthNode("d")],
+  edges: [relation("组成", "c", "a", "依据"), relation("组成", "c", "b"), relation("演进", "a", "b"), relation("对照", "d", "a"), relation("组成", "c", "d")] } };
+}
+
+test("删除节点：断开关系和依据，只剩它的记录回到未处理，已忽略的不变", () => {
+  const growth = require("../core/growth");
+  const state = growthState();
+  const before = structuredClone(state);
+  const { changes, impact } = growth.remove(state, "a");
+  assert.deepEqual(state, before);
+  assert.deepEqual(changes.growth.nodes.map(n => n.id), ["b", "c", "d"]);
+  assert.ok(!("mainId" in changes.growth.nodes[1]));
+  assert.deepEqual(changes.growth.edges, [relation("组成", "c", "b"), relation("组成", "c", "d")]);
+  assert.deepEqual(changes.nodes.map(n => n.review.marks), [[["record:2", ["b"]], ["record:3", []]], [["record:4", ["b"]]], [["record:9", ["c"]]]]);
+  assert.equal(changes.nodes[2], state.nodes[2]);
+  assert.deepEqual([impact.edges.length, impact.records, impact.reopened], [3, 2, 1]);
+});
+
+test("合并节点：关系、归属、依据、标签和描述都转过去，重复的只留一条", () => {
+  const growth = require("../core/growth");
+  const state = growthState();
+  const before = structuredClone(state);
+  const { changes } = growth.combine(state, "a", "b");
+  assert.deepEqual(state, before);
+  const [b, c] = changes.growth.nodes;
+  assert.deepEqual([b.id, b.tags, b.formed, b.projectId], ["b", ["乙", "丙", "甲"], "2025", "p"]);
+  assert.equal(b.body, "原描述\n\n合并自「a」\n甲的描述");
+  assert.equal(c.mainId, "b");
+  assert.deepEqual(changes.growth.edges, [relation("组成", "c", "b", "依据"), relation("对照", "d", "b"), relation("组成", "c", "d")]);
+  assert.deepEqual(changes.nodes.map(n => n.review.marks), [[["record:1", ["b"]], ["record:2", ["b"]], ["record:3", []]],
+    [["record:1", ["b"]], ["record:4", ["b"]]], [["record:9", ["c"]]]]);
+});
+
+test("合并拒绝：不同类型、同一个节点、合并后会绕圈", () => {
+  const growth = require("../core/growth");
+  const state = growthState();
+  state.growth.nodes.push(growthNode("问", { type: "问题", solved: false }));
+  assert.match(growth.combine(state, "问", "a").error, /不能合并/);
+  assert.ok(growth.combine(state, "a", "a").error);
+  state.growth.edges = [relation("演进", "a", "c"), relation("演进", "c", "b")];
+  assert.match(growth.combine(state, "a", "b").error, /绕成圈/);
+});
+
+const graphIds = edges => edges.map(e => [e.type, e.from, e.to].join(" ")).sort();
+const sharedGraph = { nodes: ["a", "b", "s", "x", "y"].map(id => growthNode(id)).concat(growthNode("q", { type: "问题", solved: false })),
+  edges: [relation("演进", "a", "b"), relation("演进", "b", "q"), relation("组成", "b", "x"), relation("组成", "s", "x"),
+    relation("组成", "s", "y"), relation("对照", "a", "s")] };
+
+test("图谱：共用的节点平时只画到主要归属，高层不因共用在综合结果间连线，可逐层进入", () => {
+  const { scene } = require("../core/growth-graph");
+  const ids = view => view.visible.map(n => n.id).sort().join("");
+  const all = scene(sharedGraph, { view: "all", trail: [] });
+  assert.equal(ids(all), "abqsxy");
+  assert.deepEqual(graphIds(all.shown), ["对照 a s", "演进 a b", "演进 b q", "组成 b x", "组成 s x"]);
+  assert.deepEqual(graphIds(all.extra), ["组成 s y"]);
+  const chosen = { ...sharedGraph, nodes: sharedGraph.nodes.map(n => n.id === "s" ? { ...n, mainId: "y" } : n) };
+  assert.deepEqual(graphIds(scene(chosen, { view: "all", trail: [] }).extra), ["组成 s x"]);
+  const top = scene(sharedGraph, { view: "top", trail: [] });
+  assert.equal(ids(top), "qxy");
+  assert.deepEqual(graphIds(top.shown), ["演进 x q"]);
+  assert.deepEqual([...top.contents.get("x")].sort(), ["a", "b", "s"]);
+  const inside = scene(sharedGraph, { view: "top", trail: ["y"] });
+  assert.equal(ids(inside), "sy");
+  const near = scene(sharedGraph, { view: "near", trail: [], near: { id: "q", depth: 1 } });
+  assert.equal(ids(near), "bq");
+});
+
+test("图谱布局：任意层数、环、特殊编号和两百个节点都不重叠，时间从左到右，结果可重复", () => {
+  const { scene, layout } = require("../core/growth-graph");
+  const arrange = (growth, options = { view: "all", trail: [] }) => {
+    const { visible, shown } = scene(growth, options);
+    const result = layout(visible, shown, 900, 600);
+    assert.equal(result.stats.overlaps, 0);
+    assert.equal(result.positions.size, visible.length);
+    for (const [x, y] of result.positions.values()) assert.ok(x >= 70 && x <= result.width - 70 && y > 0 && y < result.height);
+    return result;
+  };
+  const timed = arrange({ nodes: ["", "2024", "2024Q4", "2026Q1"].map((formed, i) => growthNode("n" + i, { formed })), edges: [] });
+  const xs = [...timed.positions].sort(([a], [b]) => a.localeCompare(b)).map(([, [x]]) => x);
+  assert.deepEqual(xs, [...xs].sort((a, b) => a - b));
+  arrange({ nodes: [growthNode("__proto__"), growthNode("constructor")],
+    edges: [relation("演进", "__proto__", "constructor"), relation("演进", "constructor", "__proto__")] });
+  arrange({ nodes: [], edges: [] });
+  let seed = 7;
+  const random = n => { seed = seed * 16807 % 2147483647; return seed % n; };
+  const nodes = Array.from({ length: 200 }, (_, i) => growthNode("n" + i, { formed: (2018 + Math.floor(i / 25)) + "Q" + (1 + random(4)) }));
+  const edges = nodes.slice(1).map((n, i) => relation(random(4) ? "演进" : "组成", "n" + random(i + 1), n.id));
+  const first = arrange({ nodes, edges });
+  assert.deepEqual([...arrange({ nodes, edges }).positions], [...first.positions]);
+  arrange({ nodes, edges }, { view: "top", trail: [] });
 });

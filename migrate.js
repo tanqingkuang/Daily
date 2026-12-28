@@ -1,3 +1,4 @@
+const { parseTags } = require("./core/growth");
 const { normalizeRecordIds } = require("./core/storage");
 const MISC_TASK_NAME = "零碎工作";
 
@@ -26,10 +27,10 @@ function validReview(review) {
     typeof pair[0] === "string" && (pair[1] === null || ids.has(pair[1])));
 }
 
-function validateV3(value) {
-  if (value?.schemaVersion > 3) throw new Error("数据文件来自更新的版本");
+function validate(value, version) {
+  if (value?.schemaVersion > 4) throw new Error("数据文件来自更新的版本");
   const fail = () => { throw new Error("时间片数据格式异常"); };
-  if (value?.schemaVersion !== 3 || !Array.isArray(value.nodes) ||
+  if (value?.schemaVersion !== version || !Array.isArray(value.nodes) ||
       !Array.isArray(value.records) || !value.plans || typeof value.plans !== "object" ||
       Array.isArray(value.plans)) fail();
   const byId = new Map();
@@ -38,9 +39,17 @@ function validateV3(value) {
         typeof node.name !== "string" || !node.name.trim() ||
         typeof node.createdAt !== "string" || !Number.isInteger(node.order)) fail();
     byId.set(node.id, node);
-    if (node.kind === "project" && node.review !== undefined && !validReview(node.review)) {
-      throw new Error("项目复盘数据格式异常");
-    }
+  }
+  const ids = version === 4 ? validateGrowth(value.growth, byId) : null;
+  for (const node of value.nodes) {
+    if (node.kind !== "project" || node.review === undefined) continue;
+    const r = node.review;
+    const valid = version === 3 ? validReview(r) : r && typeof r.aim === "string" &&
+      typeof r.gain === "string" && typeof r.done === "boolean" && !("nodes" in r) &&
+      Array.isArray(r.marks) && r.marks.every(pair => Array.isArray(pair) && pair.length === 2 &&
+        typeof pair[0] === "string" && Array.isArray(pair[1]) &&
+        new Set(pair[1]).size === pair[1].length && pair[1].every(id => ids.has(id)));
+    if (!valid) throw new Error("项目复盘数据格式异常");
   }
   const temp = byId.get(TEMP_TASK.id);
   if (!temp?.fixed || temp.name !== TEMP_TASK.name || temp.kind !== "task" ||
@@ -77,9 +86,29 @@ function validateV3(value) {
   return value;
 }
 
+function validateGrowth(growth, byId) {
+  const fail = () => { throw new Error("成长节点数据格式异常"); };
+  if (!Array.isArray(growth?.nodes) || !Array.isArray(growth.edges)) fail();
+  const ids = new Set();
+  for (const node of growth.nodes) {
+    if (!node || !["结果", "问题"].includes(node.type) ||
+        typeof node.id !== "string" || !node.id || ids.has(node.id) ||
+        typeof node.title !== "string" || !node.title.trim() || typeof node.body !== "string" ||
+        !Array.isArray(node.tags) || node.tags.some(tag => typeof tag !== "string") ||
+        (node.projectId !== null && byId.get(node.projectId)?.kind !== "project") ||
+        typeof node.formed !== "string" || !/^(\d{4}(Q[1-4])?)?$/.test(node.formed) ||
+        (node.type === "问题" ? typeof node.solved !== "boolean" : "solved" in node)) fail();
+    ids.add(node.id);
+  }
+  if (growth.nodes.some(node => "mainId" in node && !ids.has(node.mainId)) ||
+      growth.edges.some(edge => !edge || !["演进", "组成", "对照", "相关"].includes(edge.type) ||
+        !ids.has(edge.from) || !ids.has(edge.to) || edge.from === edge.to || typeof edge.why !== "string")) fail();
+  return ids;
+}
+
 // 旧版允许编辑系统项，却会原样保留新版本的标记。只移除失效的标记，保留用户修改。
 function reconcileMiscRoles(value) {
-  if (value?.schemaVersion !== 3 || !Array.isArray(value.nodes)) return value;
+  if (![3, 4].includes(value?.schemaVersion) || !Array.isArray(value.nodes)) return value;
   const marked = new Set();
   const nodes = value.nodes.map(node => {
     if (node?.kind !== "task" || node.systemRole !== "misc") return node;
@@ -108,8 +137,8 @@ function inferMiscRoles(value) {
   }) };
 }
 
-function normalizeV3(value, invalidBookings = []) {
-  const { nodes, records, plans } = validateV3(reconcileMiscRoles(value));
+function normalizeState(value, invalidBookings = []) {
+  const { nodes, records, plans, growth } = validate(reconcileMiscRoles(value), 4);
   const normalizedNodes = nodes.map((node) => {
     const { priority, deadline, ...normalized } = node;
     if (normalized.taskType === "schedule") {
@@ -132,11 +161,11 @@ function normalizeV3(value, invalidBookings = []) {
   const normalizedPlans = Object.fromEntries(Object.entries(plans)
     .filter(([date]) => validDate(date))
     .map(([date, ids]) => [date, [...new Set(ids)].filter((id) => taskIds.has(id))]));
-  return normalizeRecordIds({ schemaVersion: 3, nodes: normalizedNodes, records: records.map(({ endNextDay, ...record }) =>
+  return normalizeRecordIds({ schemaVersion: 4, growth, nodes: normalizedNodes, records: records.map(({ endNextDay, ...record }) =>
     endNextDay === true ? { ...record, endNextDay } : record), plans: normalizedPlans });
 }
 
-function migrateV1ToV3(v1) {
+function migrateV1(v1) {
   if (!Array.isArray(v1?.workTypes) || !Array.isArray(v1.workItems) || !Array.isArray(v1.records) ||
       v1.workTypes.some((name) => typeof name !== "string")) throw new Error("旧版数据格式异常");
   const nodes = [];
@@ -162,12 +191,51 @@ function migrateV1ToV3(v1) {
   const records = v1.records.map(({ id, date, start, end, workItemId, content, note = "" }) =>
     ({ id, date, start, end, taskId: (workItemId ? tasks.get(workItemId) : undefined) ?? TEMP_TASK.id, content, note }));
   nodes.push({ ...TEMP_TASK, order: nodes.length });
-  return normalizeV3(inferMiscRoles({ schemaVersion: 3, nodes, records, plans: {} }));
+  return normalizeState(migrateV2({ nodes, records, plans: {} }));
 }
 
-function migrateV2ToV3(value) {
-  const upgraded = { ...value, schemaVersion: 3 };
-  return inferMiscRoles(validateV3(reconcileMiscRoles(upgraded)));
+function migrateV3(value) {
+  return upgradeReviews(validate(reconcileMiscRoles(value), 3));
 }
 
-module.exports = { TEMP_TASK, migrateV1ToV3, normalizeV3, validateV3, migrateV2ToV3 };
+function migrateV2(value) {
+  return upgradeReviews(inferMiscRoles(validate(reconcileMiscRoles({ ...value, schemaVersion: 3 }), 3)));
+}
+
+function upgradeReviews(value) {
+  const reviews = value.nodes.filter(node => node.kind === "project" && node.review).map(node => node.review);
+  const reserved = new Set(reviews.flatMap(review => review.nodes.map(node => node.id)));
+  const seen = new Set();
+  const growth = { nodes: [], edges: [] };
+  const nodes = value.nodes.map(project => {
+    if (project.kind !== "project" || !project.review) return project;
+    const { nodes, marks, ...review } = project.review;
+    const ids = new Map();
+    for (const node of nodes) {
+      let id = node.id;
+      let suffix = 1;
+      if (seen.has(id)) {
+        do { id = node.id + "-" + (++suffix); } while (reserved.has(id) || seen.has(id));
+      }
+      seen.add(id);
+      ids.set(node.id, id);
+    }
+    for (const node of nodes) {
+      const updated = { ...node, id: ids.get(node.id), tags: parseTags(node.tags), projectId: project.id, formed: "" };
+      if (node.type === "问题") updated.solved = false;
+      else delete updated.solved;
+      growth.nodes.push(updated);
+    }
+    return { ...project, review: { ...review, marks: marks.map(([key, id]) => [key, id === null ? [] : [ids.get(id)]]) } };
+  });
+  const before = reviews.flatMap(review => review.marks);
+  const after = nodes.flatMap(node => node.kind === "project" ? node.review?.marks ?? [] : []);
+  if (growth.nodes.length !== reviews.reduce((sum, review) => sum + review.nodes.length, 0) ||
+      before.length !== after.length ||
+      before.filter(([, id]) => id !== null).length !== after.filter(([, ids]) => ids.length).length) {
+    throw new Error("项目复盘数据格式异常");
+  }
+  return validate({ ...value, schemaVersion: 4, nodes, growth }, 4);
+}
+
+module.exports = { TEMP_TASK, migrateV1, migrateV2, migrateV3, normalizeState };

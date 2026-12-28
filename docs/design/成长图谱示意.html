@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>成长图谱示意</title>
+<meta name="claude:search" content="这是一份使用虚构数据的成长图谱示意。可以查看认识的来路、尚未解答的问题，以及综合结果的组成。">
+<style>
+:root {
+  color-scheme: light;
+  --bg:#f6f7f9; --surface:#fff; --surface-soft:#eaf6ff; --text:#18304a;
+  --muted:#516980; --line:#d4e4f1; --blue:#2f80ed; --green:#176747; --amber:#a05c08;
+  --evolve:#526b84; --compare:#7954a3; --related:#647181;
+}
+* { box-sizing:border-box }
+body { margin:0; padding:12px; background:var(--bg); color:var(--text); font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif }
+button,select { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:5px 9px }
+button { cursor:pointer }
+button:focus-visible,select:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+[aria-pressed="true"] { background:var(--surface-soft); border-color:var(--blue) }
+.review-tabs,.tools,.legend { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+.review-tabs { gap:8px 20px; border-bottom:1px solid var(--line); margin-bottom:12px }
+.review-tabs span { padding:6px 2px 8px; color:var(--muted) }
+.review-tabs [aria-current] { border-bottom:2px solid var(--blue); color:var(--text); font-weight:600 }
+.review-tabs small,.legend { margin-left:auto }
+small,.legend,.badge,.tick { font-size:12px }
+.segmented { display:inline-flex; padding:4px; border-radius:8px; background:#e8f4ff }
+.segmented button { min-height:32px; background:transparent; border-color:transparent }
+.segmented [aria-pressed="true"] { background:var(--surface); box-shadow:0 1px 3px #2f80ed22 }
+.legend { gap:4px 10px }
+.legend span { white-space:nowrap }
+/* 类型只靠颜色；虚线框和深浅差别给分不清红绿的人兜底 */
+.kind { color:var(--text); background:#dcf2e5; border:1px solid #6db38f }
+.kind.question { background:#fff; border:1.5px solid #cf8527 }
+.kind.open { background:#ffd89c; border:1.5px dashed #a85a00 }
+.kind.summary { color:#fff; background:#2868c7; border-color:#2868c7 }
+.badge { border-radius:8px; padding:0 6px }
+.swatch { display:inline-block; width:22px; height:13px; border-radius:4px; vertical-align:-2px }
+.columns { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:12px; align-items:start; margin-top:12px }
+#scroll,aside { min-width:0; background:var(--surface); border:1px solid var(--line); border-radius:8px }
+#scroll { overflow:auto; max-height:78vh }
+.axis { position:sticky; top:0; z-index:2; height:68px; width:100%; background:var(--surface); border-bottom:1px solid #edf3f8 }
+.tools > * { max-width:100% }
+#graph { position:relative; isolation:isolate }
+#graph svg { position:absolute; inset:0; pointer-events:none }
+.tick { position:absolute; transform:translateX(-50%); white-space:nowrap; color:var(--muted) }
+.note { position:absolute; top:10px; left:10px; right:10px; color:var(--muted) }
+.node { position:absolute; width:140px; height:44px; padding:0 6px; display:flex; align-items:center; justify-content:center; text-align:center }
+.node strong { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; font-size:13px; font-weight:600; line-height:1.3; overflow-wrap:anywhere }
+.node small { position:absolute; right:5px; top:-13px; padding:0 5px; border:1px solid #2868c7; border-radius:8px; background:#fff; color:#215aab; font-size:11px; line-height:15px; white-space:nowrap }
+.node small:empty { display:none }
+.node[aria-pressed="true"] { outline:2px solid var(--text); outline-offset:2px; z-index:1 }
+.dim { opacity:.22 }
+.edge { fill:none; stroke-width:1.5 }
+.edge.hot { stroke-width:3 }
+.part { stroke-width:3 }
+.part.hot { stroke-width:5 }
+aside { padding:12px; overflow-wrap:anywhere }
+aside h2 { font-size:17px; margin:6px 0 }
+aside h3 { font-size:14px; margin-bottom:4px }
+aside ul { margin:4px 0; padding-left:20px }
+aside li { margin:6px 0 }
+aside li button { padding:0; border:0; text-align:left; color:#215aab; text-decoration:underline }
+aside li small { display:block; color:var(--muted) }
+nav { margin-top:8px }
+@media(max-width:900px) { .columns { grid-template-columns:minmax(0,1fr) } }
+@media(prefers-reduced-motion:reduce) { * { scroll-behavior:auto; transition:none; animation:none } }
+</style>
+</head>
+<body>
+<header class="review-tabs">
+  <span>时间复盘</span><span>项目复盘</span><span aria-current="page">成长复盘</span>
+  <small>示意稿 · 全部为虚构数据</small>
+</header>
+<div class="tools">
+  <select id="dataset" aria-label="切换数据集"></select>
+  <div class="segmented"><button id="scope-all" aria-pressed="true">全部铺开</button><button id="scope-top" aria-pressed="false">先看高层</button></div>
+  <button id="open-only" aria-pressed="false">只看未解问题</button>
+  <select id="tag" aria-label="按标签筛选"><option value="">全部标签</option></select>
+  <div class="legend" id="legend">
+    <span><i class="swatch kind"></i> 结果</span><span><i class="swatch kind summary"></i> 综合结果</span>
+    <span><i class="swatch kind question open"></i> 未解决的问题</span><span><i class="swatch kind question"></i> 已解决的问题</span>
+  </div>
+</div>
+<nav id="crumb" aria-label="子图路径" hidden></nav>
+<main class="columns">
+  <div id="scroll"><div id="graph" aria-label="成长图谱"></div></div>
+  <aside id="details" aria-label="节点详情"></aside>
+</main>
+<script>
+const originalNodes = [
+  ['n0','单点标定代表不了全温区','时间不详','项目之外','验证方法','只在一点对得上，换个温度就可能偏。'],
+  ['n1','分段验证定位了低温段偏差','2024 Q1','恒温箱控制','验证方法','把试验按温区拆开后，偏差集中在低温段。','2024-03-14','复测时低温段的偏差再次出现。'],
+  ['n2','为什么扩大温区后方法失效？','2024 Q2','恒温箱控制','验证方法、传感器','扩大温区后，原来能复现的结果开始漂移。','2024-05-21','宽温区试验中，同一测点两轮读数不同。','solved'],
+  ['n3','换到热泵上，分段验证依然有效','2024 Q4','热泵样机','验证方法','换了设备再试，分段后仍能找到偏差集中在哪。','2024-11-12','在热泵样机上跑完三个温度段。'],
+  ['n4','归纳出分段验证的适用条件','2025 Q2','热泵样机','验证方法','每段先等读数稳定，再比较段内结果。','2025-05-08','延长稳定等待时间后，重复结果更接近。'],
+  ['n5','快速变温时，分段边界怎么取？','2025 Q3','热泵样机','验证方法','温度一直在变，还没有找到稳定的分段依据。','2025-08-19','两种分段边界给出的偏差不同。','open'],
+  ['n6','失效来自传感器滞后，不是方法本身','2026 Q1','冷链监测','验证方法、传感器','用响应更快的参考探头对比后，发现原读数明显跟不上。','2026-02-16','阶跃温变时记录了两只探头的响应差。'],
+  ['n7','验证方法及其边界','2026 Q3','跨项目','验证方法','分段验证能定位偏差，使用前要确认读数稳定、传感器跟得上。'],
+  ['n8','滞后能不能在线估计出来？','2026 Q2','冷链监测','传感器','希望运行时就能估计滞后，现场还没有试过。','2026-05-07','整理了可用于估计的温变记录。','open'],
+  ['m1','探索工作交接偏晚，接手人缺上下文','2024 Q3','恒温箱控制','交接与培养','接手人拿到了试验结果，还得重新问当初为何选这条路。','2024-09-11','交接会上补讲了几次失败尝试。'],
+  ['m2','摸到几成时交接最合适？','2024 Q4','恒温箱控制','交接与培养','太早时线索还少，太晚时容易丢掉探索过程。','2024-12-10','复盘时记下了两次交接的时机差异。','open'],
+  ['m3','带着未解问题清单交接更顺','2025 Q4','热泵样机','交接与培养','把试过什么和还卡在哪里写在一起，接手人能直接往下查。','2025-11-04','接手人按清单选了第一项复测。'],
+  ['m5','串讲一次，胜过三份文档','2025 年','项目之外','交接与培养','一起过一遍当时怎么想的，疑问能当场说清楚。'],
+  ['m4','探索工作的交接方法','2026 Q3','跨项目','交接与培养','交接时把试过的路和未解问题列出来，再一起串讲一遍。']
+].map(([id,title,time,project,tags,description,date,record,status]) =>
+  ({id,title,time:time.replace(' ','').replace('年','').replace('时间不详',''),
+    type:status ? 'question' : 'result',status,project,tags:tags.split('、'),description,records:date ? [{date,text:record}] : []}));
+const originalEdges = [
+  ['evolve','n0','n1','单点的局限促使我们按温区检查。'],
+  ['evolve','n1','n3','在另一种设备上复用了同样的验证步骤。'],
+  ['evolve','n1','n2','低温段找到偏差后，又发现扩大温区会使结果漂移。'],
+  ['evolve','n3','n4','两种设备的试验帮助明确了使用条件。'],
+  ['evolve','n4','n5','稳态条件说清后，快速变温的边界还待确定。'],
+  ['evolve','n2','n6','探头对比解释了原来宽温区试验为何失效。'],
+  ['evolve','n6','n8','找到滞后后，想知道能否在运行中测出来。'],
+  ['evolve','m1','m2','交接偏晚引出了何时交接的问题。'],
+  ['evolve','m1','m3','缺少上下文的经历促使我们试用问题清单。'],
+  ['part','n4','n7','稳定条件是方法适用范围的一部分。'],
+  ['part','n6','n7','传感器响应决定了验证的另一条边界。'],
+  ['part','m3','m4','未解问题清单是交接时要带上的材料。'],
+  ['part','m5','m4','串讲帮助接手人理解清单背后的判断。'],
+  ['compare','n4','n6','对比段内稳定和探头跟随这两个条件，可以看清各自影响。'],
+  ['related','n2','m3','没解决的失效问题，促成了带清单交接的做法。']
+];
+const kinds = {
+  evolve:['演进','var(--evolve)','',true], part:['组成','var(--blue)','',true],
+  compare:['对照','var(--compare)','6 4',false], related:['相关','var(--related)','2 4',false]
+};
+let nodes, edges, byId, parts, contents;
+const directed = type => kinds[type][3];
+const isSummary = id => parts.has(id);
+const quarter = ({time}) => time ? Number(time.slice(0,4))*4 + (time.length === 4 ? 1.5 : Number(time.at(-1))-1) : Infinity;
+const timeText = ({time}) => !time ? '时间不详' : time.length === 4 ? time + ' 年' : time.replace('Q',' Q');
+const get = id => document.getElementById(id);
+const graph = get('graph'), scroll = get('scroll'), details = get('details');
+const tag = get('tag'), openOnly = get('open-only'), crumb = get('crumb');
+// 卡片尺寸、行距、同一行相邻卡片的最小间隔；一屏超过 LIMIT 张就先看高层
+const W = 140, H = 44, ROW = 76, COL = 164, LIMIT = 30;
+let view = 'all', sub, trail = [], selected = '', onlyOpen = false;
+let visible = [], shownEdges = [], extraEdges = [], near;
+
+const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const statusText = node => node.status ? (node.status === 'open' ? '未解决' : '已解决') + '的问题' : isSummary(node.id) ? '综合结果' : '结果';
+const styleType = node => 'kind ' + ( node.status ? 'question ' + node.status : isSummary(node.id) ? 'summary' : '');
+const owners = id => edges.filter(([type,from]) => type === 'part' && from === id).map(([,,to]) => to);
+// 主要归属：默认是第一次归入的那个
+const mainOwner = id => { const all = owners(id); return all.includes(byId[id].main) ? byId[id].main : all[0]; };
+const link = id => `<button data-pick="${esc(id)}">${esc(byId[id].title)}</button>`;
+const chronological = list => [...list].sort((a,b) => quarter(a) - quarter(b));
+const list = items => items.length ? `<ul><li>${items.join('</li><li>')}</li></ul>` : '';
+function ancestors(id) {
+  const seen = new Set([id]);
+  function walk(current) {
+    for (const [type,from,to] of edges) {
+      if (directed(type) && to === current && !seen.has(from)) {
+        seen.add(from);
+        walk(from);
+      }
+    }
+  }
+  walk(id);
+  seen.delete(id);
+  return seen;
+}
+function edgeLine(type, path, arrows = true) {
+  const [,color,dash,arrow] = kinds[type];
+  return `<path class="edge ${type}" d="${path}" stroke="${color}" stroke-dasharray="${dash}" ${arrow && arrows ? `marker-end="url(#arrow-${type})"` : ''}/>`;
+}
+get('legend').insertAdjacentHTML('beforeend',Object.entries(kinds).map(([type,[label,color]]) =>
+  `<span><svg width="31" height="12" viewBox="0 0 31 12" aria-hidden="true">${edgeLine(type,'M1 6 H25',false)}${directed(type) ? `<path d="M23 2 L30 6 L23 10 Z" fill="${color}"/>` : ''}</svg> ${label}</span>`).join(''));
+function load(data) {
+  nodes = data.nodes.map(node => ({...node}));
+  byId = Object.assign(Object.create(null), Object.fromEntries(nodes.map(node => [node.id,node])));
+  edges = uniqueEdges(data.edges.filter(([,from,to]) => byId[from] && byId[to]));
+  parts = new Map();
+  const predecessors = new Map();
+  for (const [type,from,to] of edges) {
+    const index = type === 'part' ? parts : type === 'evolve' ? predecessors : null;
+    if (!index) continue;
+    if (!index.has(to)) index.set(to,[]);
+    index.get(to).push(from);
+  }
+  contents = new Map();
+  for (const id of parts.keys()) {
+    const seen = new Set([id]);
+    const pending = [...parts.get(id)];
+    while (pending.length) {
+      const item = pending.pop();
+      if (seen.has(item)) continue;
+      seen.add(item);
+      pending.push(...(parts.get(item) || []));
+      pending.push(...(predecessors.get(item) || []).filter(from => !isSummary(from)));
+    }
+    seen.delete(id);
+    contents.set(id,seen);
+  }
+  selected = '';
+  onlyOpen = false;
+  tag.innerHTML = '<option value="">全部标签</option>';
+  for (const label of new Set(nodes.flatMap(node => node.tags))) tag.add(new Option(label,label));
+  tag.value = '';
+  openOnly.setAttribute('aria-pressed','false');
+  setView(nodes.length > LIMIT ? 'top' : 'all');
+}
+window.load = load;
+
+function uniqueEdges(input) {
+  const seen = new Set();
+  return input.filter(([type,from,to]) => {
+    const key = JSON.stringify([type,...(directed(type) ? [from,to] : [from,to].sort())]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function neighborhood(id, depth) {
+  if (!byId[id]) return [];
+  const seen = new Set([id]);
+  for (let step=0; step<depth; step++) {
+    const frontier = new Set(seen);
+    for (const [,from,to] of edges) {
+      if (frontier.has(from)) seen.add(to);
+      if (frontier.has(to)) seen.add(from);
+    }
+    if (seen.size === frontier.size) break;
+  }
+  return [...seen];
+}
+window.neighborhood = neighborhood;
+
+function setView(next, path = []) {
+  if (next !== 'near') near = undefined;
+  view = next;
+  trail = path;
+  sub = trail.at(-1);
+  const pool = near ? new Set(neighborhood(near.id,near.depth)) : sub === undefined ? new Set(nodes.map(node => node.id)) : new Set([...contents.get(sub),sub]);
+  if (sub !== undefined) {
+    for (const [type,from,to] of edges) {
+      if (type === 'evolve' && (from === sub || contents.get(sub).has(from)) && byId[to].type === 'question') pool.add(to);
+    }
+  }
+  const retained = new Set([sub,...(parts.get(sub) || [])]);
+  const hidden = new Set();
+  if (view === 'top') {
+    for (const id of pool) {
+      if (!retained.has(id) && [...pool].some(parent => parent !== sub && contents.get(parent)?.has(id) && !contents.get(id)?.has(parent))) hidden.add(id);
+    }
+  }
+  visible = nodes.filter(node => pool.has(node.id) && !hidden.has(node.id));
+  // 收起来的卡片由哪些看得见的综合结果代表，主要归属排在最前
+  const endpoints = id => {
+    if (!pool.has(id)) return [];
+    if (!hidden.has(id)) return [id];
+    const exposed = [...pool].filter(parent => parent !== sub && !hidden.has(parent) && contents.get(parent)?.has(id));
+    if (!exposed.length) return sub !== undefined && contents.get(sub).has(id) ? [sub] : [];
+    let home = id;
+    for (const seen = new Set(); home !== undefined && !exposed.includes(home) && !seen.has(home); home = mainOwner(home)) seen.add(home);
+    return exposed.includes(home) ? [home,...exposed.filter(parent => parent !== home)] : exposed;
+  };
+  const lifted = new Map([...pool].map(id => [id,endpoints(id)]));
+  // 两端能归到同一张综合结果时，这条线属于它的内部；共用不等于互为组成，不能画成综合结果之间的线
+  const drawn = uniqueEdges(edges.flatMap(([type,from,to]) => {
+    const a = lifted.get(from) || [], b = lifted.get(to) || [];
+    return a.length && b.length && !a.some(id => b.includes(id)) ? [[type,a[0],b[0]]] : [];
+  }));
+  // 每张卡片平时只画一条组成线：当前展开的综合结果优先，其次主要归属；其余选中时才亮出来
+  const targets = new Map();
+  for (const [type,from,to] of drawn) if (type === 'part') targets.set(from,[...(targets.get(from) || []),to]);
+  const main = from => [sub,mainOwner(from)].find(id => targets.get(from).includes(id)) ?? targets.get(from)[0];
+  const secondary = ([type,from,to]) => type === 'part' && to !== main(from);
+  shownEdges = drawn.filter(edge => !secondary(edge));
+  extraEdges = drawn.filter(secondary);
+  if (!visible.some(node => node.id === selected)) selected = '';
+  get('scope-all').setAttribute('aria-pressed',view === 'all');
+  get('scope-top').setAttribute('aria-pressed',view === 'top');
+  crumb.hidden = !near && !trail.length;
+  crumb.innerHTML = trail.length ? ['高层',...trail.map(id => byId[id].title)].map((title,index) =>
+    '<button data-back="'+index+'">'+esc(title)+'</button>').join(' / ') : '';
+  if (near) {
+    selected = near.id;
+    crumb.innerHTML = `以『${esc(byId[near.id].title)}』为中心 · ${near.depth} 步 · 显示 ${visible.length} / 总数 ${nodes.length}
+      <button id="near-less" ${near.depth <= 1 ? 'disabled' : ''}>少一步</button>
+      <button id="near-more" ${neighborhood(near.id,near.depth+1).length === visible.length ? 'disabled' : ''}>再往外一步</button>
+      <button id="near-exit">退出</button>`;
+  }
+  scroll.scrollLeft = scroll.scrollTop = 0;
+  draw();
+  showDetails();
+}
+
+function curve([x,y],[u,v],type) {
+  if (Math.abs(u-x) >= W+30 || y === v) {
+    const sign = Math.sign(u-x);
+    x += sign*W/2;
+    u -= sign*W/2;
+    // 无方向的线错开卡片中点，免得和箭头重合；组成线靠近终点再转弯，免得擦过中间的卡片
+    if (!directed(type)) { y += 12; v += 12; }
+    const mid = type === 'part' ? u-sign*30 : (x+u)/2;
+    return [[x,y],[mid,y],[mid,v],[u,v]];
+  }
+  if (directed(type)) { x += 18; u -= 18; }
+  const sign = Math.sign(v-y);
+  y += sign*H/2;
+  v -= sign*H/2;
+  const mid = (y+v)/2;
+  return [[x,y],[x,mid],[u,mid],[u,v]];
+}
+
+const pathText = ([start,...rest]) => 'M'+start.join(' ')+' C'+rest.map(point => point.join(' ')).join(' ');
+
+function layout(items, links, available, domain) {
+  const start = performance.now();
+  const candidate = wide => {
+    const result = placeLayout(items,links,available,domain,wide);
+    const screens = Math.max(1,result.width/Math.max(1,available)) *
+      Math.max(1,result.height/Math.max(1,0.78*innerHeight));
+    result.stats = {...result.stats,wide,screens};
+    return result;
+  };
+  const cost = ({stats}) => stats.screens + stats.pierced*0.05 + stats.crossings*0.01;
+  const fitted = candidate(false), wide = candidate(true);
+  const result = cost(wide) < cost(fitted) ? wide : fitted;
+  window.layoutStats = {...result.stats,ms:performance.now()-start};
+  return result;
+}
+
+function placeLayout(items, links, available, domain, wide) {
+  const dated = [...new Set(domain.map(quarter).filter(Number.isFinite).map(Math.floor))].sort((a,b) => a-b);
+  const unknown = domain.some(node => !node.time);
+  const slots = new Map();
+  const gaps = [];
+  let column = Number(unknown);
+  dated.forEach((q,i) => {
+    const previous = dated[i-1];
+    if (i && q-previous > 4) {
+      gaps.push(column++);
+    } else if (i) {
+      for (let j=previous+1; j<q; j++) slots.set(j,column++);
+    }
+    slots.set(q,column++);
+  });
+  const step = wide ? COL : Math.min(W,Math.max(64,(available-COL)/Math.max(1,column-1)));
+  const xAt = col => COL/2+step*col;
+  const marks = unknown ? [[COL/2,46,'时间不详']] : [];
+  const years = new Map();
+  for (const [q,col] of slots) {
+    const year = Math.floor(q/4);
+    if (!years.has(year)) years.set(year,[]);
+    years.get(year).push(col);
+    marks.push([xAt(col),46,'Q'+(q%4+1)]);
+  }
+  for (const [year,cols] of years) marks.push([xAt((cols[0]+cols.at(-1))/2),28,year]);
+  for (const col of gaps) marks.push([xAt(col),46,'⋯']);
+
+  const ordered = chronological(items);
+  const index = new Map(ordered.map((node,i) => [node.id,i]));
+  const connections = links.map(([type,from,to]) => [type,index.get(from),index.get(to)]);
+  const neighbors = ordered.map(() => []);
+  const incoming = ordered.map(() => []);
+  for (const [type,a,b] of connections) {
+    if (!directed(type)) continue;
+    neighbors[a].push(b);
+    neighbors[b].push(a);
+    incoming[b].push(a);
+  }
+  const groups = [], isolated = [], visited = new Set();
+  ordered.forEach((node,i) => {
+    if (!neighbors[i].length) {
+      isolated.push(i);
+    } else if (!visited.has(i)) {
+      const group = [i];
+      visited.add(i);
+      for (const j of group) {
+        for (const k of neighbors[j]) {
+          if (visited.has(k)) continue;
+          visited.add(k);
+          group.push(k);
+        }
+      }
+      groups.push(group.sort((a,b) => a-b));
+    }
+  });
+  if (isolated.length) groups.push(isolated);
+  const xs = ordered.map(node => {
+    const q = quarter(node);
+    return xAt(Number.isFinite(q) ? slots.get(Math.floor(q)) + q%1 : 0);
+  });
+
+  const rows = [];
+  const fits = (group,i,row,skip) => group.every(j => j === i || j === skip || rows[j] !== row || Math.abs(xs[i]-xs[j]) >= COL);
+  for (const group of groups) {
+    let count = 0;
+    for (const i of group) {
+      const predecessors = incoming[i].filter(j => rows[j] !== undefined);
+      const center = predecessors.length ? predecessors.reduce((sum,j) => sum+rows[j],0)/predecessors.length : 0;
+      const choices = Array.from({length:count},(_,r) => r).sort((a,b) => Math.abs(a-center)-Math.abs(b-center));
+      rows[i] = choices.find(r => fits(group,i,r)) ?? count++;
+    }
+  }
+
+  function place() {
+    const points = [], separators = [];
+    let y = 80, count = 0, label;
+    for (const group of groups) {
+      if (count) {
+        separators.push(y+14);
+        y += 28;
+      }
+      if (group === isolated) {
+        label = y;
+        y += 34;
+      }
+      const used = [...new Set(group.map(i => rows[i]))].sort((a,b) => a-b);
+      group.forEach(i => { points[i] = [xs[i],y+H/2+ROW*used.indexOf(rows[i])]; });
+      y += ROW*used.length;
+      count += used.length;
+    }
+    return {points,separators,label,height:y,rows:count};
+  }
+  const geometry = (points,e) => {
+    const [type,a,b] = connections[e];
+    const controls = curve(points[a],points[b],type);
+    const samples = Array.from({length:13},(_,i) => {
+      const t = i/12, s = 1-t;
+      return controls[0].map((_,axis) => s*s*s*controls[0][axis]+3*s*s*t*controls[1][axis]+
+        3*s*t*t*controls[2][axis]+t*t*t*controls[3][axis]);
+    });
+    return {controls,samples,minX:Math.min(...samples.map(p => p[0])),maxX:Math.max(...samples.map(p => p[0])),
+      minY:Math.min(...samples.map(p => p[1])),maxY:Math.max(...samples.map(p => p[1]))};
+  };
+  // Clip each sampled segment to the card interior.
+  function pierces(line,[x,y]) {
+    if (line.maxX <= x-W/2 || line.minX >= x+W/2 || line.maxY <= y-H/2 || line.minY >= y+H/2) return false;
+    return line.samples.some(([a,b],i) => {
+      if (!i) return false;
+      const [u,v] = line.samples[i-1];
+      let lo = 0, hi = 1;
+      for (const [origin,delta,min,max] of [[u,a-u,x-W/2,x+W/2],[v,b-v,y-H/2,y+H/2]]) {
+        if (!delta) {
+          if (origin <= min || origin >= max) return false;
+          continue;
+        }
+        const first = (min-origin)/delta, last = (max-origin)/delta;
+        lo = Math.max(lo,Math.min(first,last));
+        hi = Math.min(hi,Math.max(first,last));
+      }
+      return lo < hi;
+    });
+  }
+  const side = (a,b,c) => (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  function crosses(a,b) {
+    if (a.maxX < b.minX || b.maxX < a.minX || a.maxY < b.minY || b.maxY < a.minY) return false;
+    return a.samples.some((p,i) => i && b.samples.some((q,j) => {
+      if (!j) return false;
+      const u = a.samples[i-1], v = b.samples[j-1];
+      const s = side(u,p,v), t = side(u,p,q), r = side(v,q,u), w = side(v,q,p);
+      return s*t <= 0 && r*w <= 0 && (s || t) && (r || w);
+    }));
+  }
+
+  let placement = place();
+  let lines = connections.map((_,e) => geometry(placement.points,e));
+  function measure(points, paths, changed, affected) {
+    let pierced = 0, crossings = 0, vertical = 0;
+    const moved = changed.flatMap((value,i) => value ? [i] : []);
+    connections.forEach(([,a,b],e) => {
+      if (affected[e]) vertical += Math.abs(points[a][1]-points[b][1]);
+      if (affected[e]) {
+        for (let i=0; i<points.length; i++) {
+          if (i !== a && i !== b && pierces(paths[e],points[i])) pierced++;
+        }
+      } else {
+        for (const i of moved) if (pierces(paths[e],points[i])) pierced++;
+      }
+      for (let f=0; f<e; f++) {
+        if (!affected[e] && !affected[f]) continue;
+        const [,c,d] = connections[f];
+        if (a !== c && a !== d && b !== c && b !== d && crosses(paths[e],paths[f])) crossings++;
+      }
+    });
+    return {pierced,crossings,vertical};
+  }
+  const cost = (metrics,count) => 1000*metrics.pierced + 48*metrics.crossings + metrics.vertical/ROW + 5*count;
+  function tryRows(i,row,j) {
+    const previous = rows[i];
+    rows[i] = row;
+    if (j !== undefined) rows[j] = previous;
+    const next = place();
+    const changed = next.points.map((point,k) => point[1] !== placement.points[k][1]);
+    const affected = connections.map(([,a,b]) => changed[a] || changed[b]);
+    const paths = lines.map((line,e) => affected[e] ? geometry(next.points,e) : line);
+    if (cost(measure(next.points,paths,changed,affected),next.rows) <
+        cost(measure(placement.points,lines,changed,affected),placement.rows)) {
+      placement = next;
+      lines = paths;
+      return true;
+    }
+    rows[i] = previous;
+    if (j !== undefined) rows[j] = row;
+    return false;
+  }
+  // Bound the search by candidate evaluations so the result is independent of machine speed.
+  let budget = items.length <= 30 ? 10000 : Math.max(180,Math.floor(44000/items.length)), improved = true;
+  while (improved && budget) {
+    improved = false;
+    for (const group of groups) {
+      if (group === isolated) continue;
+      for (const i of group) {
+        const last = Math.max(...group.map(j => rows[j]));
+        for (let row=0; row<=last+1 && budget; row++) {
+          if (row === rows[i]) continue;
+          if (fits(group,i,row)) {
+            budget--;
+            if (tryRows(i,row)) { improved = true; break; }
+          } else {
+            const j = group.find(j => rows[j] === row && Math.abs(xs[i]-xs[j]) < COL);
+            if (!fits(group,i,row,j) || !fits(group,j,rows[i],i)) continue;
+            budget--;
+            if (tryRows(i,row,j)) { improved = true; break; }
+          }
+        }
+      }
+    }
+  }
+  const {points} = placement;
+  const {pierced,crossings} = measure(points,lines,[],lines.map(() => true));
+  let overlaps = 0;
+  points.forEach(([x,y],i) => {
+    for (let j=0; j<i; j++) if (Math.abs(x-points[j][0]) < W && Math.abs(y-points[j][1]) < H) overlaps++;
+  });
+  const stats = {nodes:items.length,edges:links.length,rows:placement.rows,groups:groups.length,crossings,pierced,overlaps};
+  return {...placement,stats,marks,width:Math.max(available,xAt(Math.max(0,column-1,...xs.map(x => (x-COL/2)/step)))+COL/2),
+    positions:new Map(ordered.map((node,i) => [node.id,points[i]])),paths:lines.map(({controls}) => pathText(controls))};
+}
+
+function caption(node) {
+  const count = owners(node.id).length, shared = count > 1 ? '属于 '+count+' 处' : '';
+  if (view === 'top' && node.id !== sub && isSummary(node.id)) {
+    const members = contents.get(node.id);
+    const open = [...members].filter(id => byId[id].status === 'open').length;
+    return '含 '+members.size+(open ? ' · '+open+' 未解决' : '')+(shared ? ' · '+shared : '');
+  }
+  return shared;
+}
+const describe = node => [statusText(node),node.title,caption(node),node.project,timeText(node)].filter(Boolean).join(' · ');
+function updateCaptions() {
+  for (const button of graph.querySelectorAll('[data-id]')) {
+    const node = byId[button.dataset.id];
+    button.querySelector('small').textContent = caption(node);
+    button.title = describe(node);
+    button.setAttribute('aria-label',describe(node));
+  }
+}
+function draw() {
+  const top = view === 'top' && sub === undefined;
+  const {width,height,positions,paths,marks,separators,label} = layout(visible,shownEdges,scroll.clientWidth,visible);
+  const defs = Object.entries(kinds).filter(([,kind]) => kind[3]).map(([type,[,color]]) =>
+    '<marker id="arrow-'+type+'" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="'+color+'"/></marker>').join('');
+  graph.style.cssText = 'width:'+width+'px;height:'+height+'px';
+  graph.innerHTML = '<svg width="'+width+'" height="'+height+'" aria-hidden="true"><defs>'+defs+'</defs>'+
+    separators.map(y => '<path d="M0 '+y+' H'+width+'" stroke="#edf3f8"/>').join('')+
+    shownEdges.map(([type],i) => edgeLine(type,paths[i])).join('')+
+    extraEdges.map(([type,from,to]) => edgeLine(type,pathText(curve(positions.get(from),positions.get(to),type)))).join('')+'</svg>'+
+    '<div class="axis">'+(top ? '<small class="note" style="top:5px">双击深蓝卡片看它由什么组成</small>' : '')+
+    marks.map(([x,y,text]) => '<span class="tick" style="left:'+x+'px;top:'+y+'px">'+text+'</span>').join('')+'</div>'+
+    (label === undefined ? '' : '<small class="note" style="top:'+label+'px">还没有连上来路的节点</small>')+
+    visible.map(node => {
+      const [x,y] = positions.get(node.id);
+      return '<button class="node '+styleType(node)+'" data-id="'+esc(node.id)+'" style="left:'+(x-W/2)+'px;top:'+(y-H/2)+'px"><strong>'+esc(node.title)+'</strong><small></small></button>';
+    }).join('');
+  updateCaptions();
+  highlight();
+}
+function highlight() {
+  const nearCenter = near?.id;
+  const route = selected ? ancestors(selected) : new Set();
+  if (selected) route.add(selected);
+  const nearby = new Set(route);
+  // 选中的就是中心时，周围的节点本来就是要看的，不变淡
+  if (nearCenter !== undefined && selected === nearCenter) visible.forEach(node => nearby.add(node.id));
+  for (const [,from,to] of [...shownEdges,...extraEdges]) {
+    if (from === selected) nearby.add(to);
+    if (to === selected) nearby.add(from);
+  }
+  const matches = node => (!onlyOpen || node.status === 'open') && (!tag.value || node.tags.includes(tag.value));
+  // 高层里的综合结果要替它收起来的节点应答筛选
+  const passes = node => matches(node) || view === 'top' && node.id !== sub && [...(contents.get(node.id) || [])].some(id => matches(byId[id]));
+  for (const button of graph.querySelectorAll('[data-id]')) {
+    const id = button.dataset.id;
+    button.className = 'node ' + styleType(byId[id]);
+    button.classList.toggle('dim',id !== nearCenter && (selected ? !nearby.has(id) : !passes(byId[id])));
+    button.setAttribute('aria-pressed',id === selected);
+  }
+  graph.querySelectorAll('.edge').forEach((path,index) => {
+    const extra = index >= shownEdges.length;
+    const [type,from,to] = extra ? extraEdges[index-shownEdges.length] : shownEdges[index];
+    const hot = directed(type) && route.has(from) && route.has(to);
+    path.style.display = extra && !(selected && (from === selected || to === selected)) ? 'none' : '';
+    path.classList.toggle('hot',hot);
+    path.classList.toggle('dim',selected ? !hot && from !== selected && to !== selected : !passes(byId[from]) || !passes(byId[to]));
+  });
+}
+function showDetails() {
+  const node = byId[selected];
+  if (!node) {
+    details.innerHTML = '<h2>还没解决的问题</h2>' +
+      (list(chronological(nodes.filter(node => node.status === 'open')).map(node =>
+        link(node.id) + `<small>${esc(timeText(node))} · ${esc(node.project)}</small>`)) || '<p>暂无未解问题。</p>');
+    return;
+  }
+  const related = ([type,from,to,text], id) =>
+    `${link(id)}<small>${kinds[type][0]} · ${esc(text)}</small>`;
+  const route = ancestors(selected);
+  const upstream = chronological(nodes.filter(node => route.has(node.id))).map(node =>
+    link(node.id) + edges.filter(([type,from,to]) => directed(type) && from === node.id && (route.has(to) || to === selected))
+      .map(([type,,,text]) => `<small>${kinds[type][0]} · ${esc(text)}</small>`).join(''));
+  const later = edges.filter(([type,from]) => type === 'evolve' && from === selected).map(edge => related(edge,edge[2]));
+  const comparisons = edges.filter(([type,from,to]) => !directed(type) && (from === selected || to === selected))
+    .map(edge => related(edge,edge[1] === selected ? edge[2] : edge[1]));
+  const homes = owners(selected);
+  const main = mainOwner(selected);
+  const sharing = !isSummary(selected) ? [] : visible.filter(({id}) => id !== selected && isSummary(id) && !contents.get(id).has(selected) && !contents.get(selected).has(id))
+    .map(({id}) => [id,[...contents.get(selected)].filter(item => contents.get(id).has(item)).length]).filter(([,count]) => count);
+  details.innerHTML = `<span class="badge ${styleType(node)}">${statusText(node)}</span>
+    <h2>${esc(node.title)}</h2><small>${esc(timeText(node))} · ${esc(node.project)}</small>
+    <p>${esc(node.description)}</p><p>标签 · ${esc(node.tags.join('、'))}</p>
+    ${node.status ? `<button data-status>${node.status === 'open' ? '标记为已解决' : '改回未解决'}</button>` : ''}
+    <button data-near>只看它周围</button>
+    ${isSummary(selected) ? '<button data-expand>展开它的组成</button>' : ''}
+    ${homes.length ? `<h3>归属</h3>${list([main,...homes.filter(id => id !== main)].map(id => `<button data-owner="${esc(id)}">${esc(byId[id].title)}</button>` +
+      `<small>${esc(edges.find(([type,from,to]) => type === 'part' && from === selected && to === id)[3])}</small>` + (homes.length < 2 ? '' : id === main ? '<small>主要归属</small>' : `<small><button data-main="${esc(id)}">设为主要归属</button></small>`)))}` : ''}
+    ${sharing.length ? `<h3>共用的节点</h3>${list(sharing.map(([id,count]) => link(id) + `<small>共用 ${count} 个</small>`))}` : ''}
+    <h3>来路</h3>${list(upstream) || '这是起点，前面没有节点'}
+    <h3>后来</h3>${list(later) || '暂无后续'}
+    <h3>对照与相关</h3>${list(comparisons) || '暂无对照或相关节点'}
+    <h3>依据</h3>${list((node.records || []).map(record => typeof record === 'string' ? esc(record) : `${esc(record.date || '')} · ${esc(record.text || '')}`)) || '暂无依据记录'}`;
+}
+function select(id) {
+  id = id || near?.id || '';
+  if (id) {
+    onlyOpen = false;
+    tag.value = '';
+    openOnly.setAttribute('aria-pressed','false');
+    if (!visible.some(node => node.id === id)) {
+      if (nodes.length > LIMIT) {
+        near = {id,depth:2,previous:near?.previous || [view,trail]};
+        setView('near');
+      } else setView('all');
+    }
+  }
+  selected = id;
+  highlight();
+  showDetails();
+}
+function expand(id) {
+  select(id);
+  const previous = trail.indexOf(id);
+  setView('top',previous < 0 ? [...trail,id] : trail.slice(0,previous+1));
+}
+graph.addEventListener('click',event => {
+  const id = event.target.closest('[data-id]')?.dataset.id;
+  if (event.detail < 2) select(id && id !== selected ? id : '');
+});
+graph.addEventListener('dblclick',event => {
+  const id = event.target.closest('[data-id]')?.dataset.id;
+  if (isSummary(id)) expand(id);
+});
+details.addEventListener('click',event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.dataset.pick) select(button.dataset.pick);
+  if (button.dataset.owner) {
+    // 在某个综合结果里面时，直接跳到另一个归属里的同一张卡片
+    const id = selected;
+    if (sub === undefined) select(button.dataset.owner);
+    else {
+      setView('top',[button.dataset.owner]);
+      select(id);
+    }
+  }
+  if (button.dataset.main) {
+    byId[selected].main = button.dataset.main;
+    setView(view,trail);
+    details.querySelector('[data-owner]').focus();
+  }
+  if (button.hasAttribute('data-near')) {
+    near = {id:selected,depth:2,previous:near?.previous || [view,trail]};
+    setView('near');
+  }
+  if (button.hasAttribute('data-expand')) expand(selected);
+  if (button.hasAttribute('data-status')) {
+    const node = byId[selected];
+    node.status = node.status === 'open' ? 'solved' : 'open';
+    updateCaptions();
+    highlight();
+    showDetails();
+    details.querySelector('[data-status]').focus();
+  }
+});
+get('scope-all').onclick = () => setView('all');
+get('scope-top').onclick = () => setView('top');
+crumb.onclick = event => {
+  const button = event.target.closest('button');
+  if (!button || button.disabled) return;
+  if (button.id === 'near-exit') setView(...near.previous);
+  if (button.id === 'near-less' || button.id === 'near-more') {
+    near.depth += button.id === 'near-less' ? -1 : 1;
+    setView('near');
+  }
+  if (button.hasAttribute('data-back')) setView('top',trail.slice(0,Number(button.dataset.back)));
+};
+openOnly.onclick = () => {
+  onlyOpen = !onlyOpen;
+  openOnly.setAttribute('aria-pressed',onlyOpen);
+  if (onlyOpen) select('');
+  else highlight();
+};
+tag.onchange = () => { if (tag.value) select(''); else highlight(); };
+document.addEventListener('keydown',event => { if (event.key === 'Escape' && selected) select(''); });
+
+function example(name, entries, relations) {
+  return {
+    name,
+    nodes:entries.map(([title,time,project,status],i) => ({
+      id:String(i),title,time,project,type:status ? 'question' : 'result',status,
+      tags:[project],description:title+'。'
+    })),
+    edges:relations.map(([type,from,to,why]) => [type,String(from),String(to),why || {
+      part:'这项认识构成了综合结果的一部分。',evolve:'后续工作沿用了前一步的发现。',
+      compare:'两种做法可以放在同一条件下比较。',related:'两项工作遇到了相似的现场问题。'
+    }[type]])
+  };
+}
+const datasets = [
+  {name:'两条线（原例）',nodes:originalNodes,edges:originalEdges},
+  example('四层嵌套',[
+    ['故障恢复手册','2026Q4','值班保障'],['断电恢复方案','2026Q3','值班保障'],
+    ['重启后的核验流程','2026Q2','值班保障'],['冷启动检查表','2026Q1','值班保障'],
+    ['先读电源状态','2024Q1','机房联调'],['日志落盘晚于指示灯','2024Q2','机房联调'],
+    ['加上网络连通检查','2024Q3','机房联调'],['备用端口会抢占吗？','2024Q4','机房联调','open'],
+    ['时钟校验要等两轮','2025Q1','机房联调'],['告警恢复时要补发','2025Q2','值班保障'],
+    ['单次重启覆盖不了断电','2025Q3','值班保障'],['手工回退步骤可在离线执行','2025Q4','值班保障'],
+    ['夜间交接需写明供电状态','2026Q1','值班保障'],['恢复完如何确认无漏报？','2026Q4','值班保障','open'],
+    ['双机启动次序统一','2026Q1','值班保障'],['重启后先检查配置版本','2026Q1','值班保障']
+  ],[
+    ['part',1,0],['part',2,1],['part',3,2],['part',4,3],['part',5,3],['part',6,3],
+    ['evolve',4,5],['evolve',6,7],['part',8,2],['part',9,2],['evolve',8,9],
+    ['evolve',10,11],['part',11,1],['part',14,1],['part',15,2],['part',12,0],['evolve',0,13]
+  ]),
+  example('只有一条线',[
+    ['手抄读数容易漏项','2017Q2'],['表格增加必填项','2018Q4'],['按设备编号汇总','2019'],
+    ['自动采集替代抄表','2021Q1'],['网络中断也能存数','2023Q2'],['恢复后按时间补传','2025Q1'],
+    ['现场如何发现漏传？','2026Q4',undefined,'open']
+  ].map(([title,time,,status]) => [title,time,'巡检记录',status]), Array.from({length:6},(_,i) => ['evolve',i,i+1])),
+  example('八条线',[
+    ['换气试验','烟雾能看出回流','入口改到低处','通风复测规程','季节变了要再测'],
+    ['仓库盘点','货架标签容易重号','扫码时校验库位','差异要保留复核记录'],
+    ['夜间照明','灯杆根部有暗区','补光应避开窗户','夜间照度验收','半年后复核照度'],
+    ['雨水回收','过滤网最先堵塞','沉淀池先截粗渣','暴雨后检查溢流口'],
+    ['机房巡检','异响只出现在起机时','加测轴承温度','轴承检查要点','冷机读数单列'],
+    ['工位改造','长件会挡住通道','换向摆放能腾出空间','通道巡检纳入交班'],
+    ['访客接待','换班时名单漏更新','入口名单每班核对','临时访客登记','离场时核销访客证'],
+    ['包装试验','小件跌落时转动明显','加衬垫后仍会翻转','贴标位置影响翻转']
+  ].flatMap(([project,...titles],i) => titles.map((title,j) =>
+    [title,(2022+i%4+Math.floor(j/4))+'Q'+(j%4+1),project])),[
+    ['evolve',0,1],['part',1,2],['evolve',2,3],['evolve',4,5],['evolve',5,6],
+    ['evolve',7,8],['part',8,9],['evolve',9,10],['evolve',11,12],['evolve',12,13],
+    ['evolve',14,15],['part',15,16],['evolve',16,17],['evolve',18,19],['evolve',19,20],
+    ['evolve',21,22],['part',22,23],['evolve',23,24],['evolve',25,26],['evolve',26,27]
+  ]),
+  example('交叉与共用',[
+    ['开阀时压力尖峰','2023Q1','供水'],['流量突变早于告警','2023Q1','计量'],
+    ['启停试验要留原始波形','2023Q2','供水'],['多表要统一时间戳','2023Q2','计量'],
+    ['压力探头安装点需避开弯头','2023Q3','供水'],['如何区分采样抖动？','2023Q3','计量','open'],
+    ['丢帧可以从序号识别','2023Q4','计量'],['夜间重复测量更稳定','2024','供水'],
+    ['启停风险检查表','2024Q2','供水'],['现场仪表验收','2024Q3','计量'],
+    ['故障复盘资料要求','2024Q4','复盘'],['验收环节补做冷态检查','2025Q1','计量'],
+    ['压力偏移可用静态对照核验','2025Q2','供水'],['停机也要保留原始计数','2025Q2','计量'],
+    ['复测要覆盖两种开阀速度','2025Q3','供水'],['断网时怎么对时？','2025Q4','计量','open']
+  ],[
+    ['evolve',0,2],['evolve',1,3],['evolve',2,4],['evolve',3,5],['evolve',3,6],
+    ['evolve',2,6],['evolve',3,7],['part',2,8],['part',2,9],['part',2,10],
+    ['part',3,8],['part',3,9],['part',4,8],['part',6,9],['part',7,10],
+    ['evolve',8,9],['evolve',9,10],['evolve',9,11],['evolve',4,12],
+    ['evolve',6,13],['evolve',12,14],['evolve',13,15],['compare',4,6],['related',7,13]
+  ]),
+  example('零散无关系',[
+    ['收工时应清点借出工具',''],['夹具垫片会积灰',''],['哪个孔位最难测？','','现场杂记','open'],
+    ['旧电池冬天掉电快','2025Q1'],['雨后地面反光变强','2025Q1'],['扫码枪要避开顶灯','2025Q1'],
+    ['手套沾油后容易打滑','2025Q1'],['铭牌用侧光更容易读','2025Q1'],['清洁后颜色仍不均匀','2025Q1'],
+    ['仓门开启方向影响卸货','2024'],['第二道密封更容易装偏','2026Q3'],['备件按使用频率摆放','2026Q3']
+  ].map(([title,time,project='现场杂记',status]) => [title,time,project,status]),[])
+];
+// 固定种子生成各支时间和支内演进；综合结果分成三层。
+let seed = 731;
+const random = limit => (seed = (Math.imul(seed,1664525)+1013904223) >>> 0) % limit;
+const generatedEdges = [];
+for (let i=0; i<64; i++) {
+  if (i%8) generatedEdges.push(['evolve',i-1,i]);
+  if (i%2 === 1) generatedEdges.push(['part',i,64+Math.floor(i/8)]);
+}
+for (let i=64; i<76; i++) generatedEdges.push(['part',i,i<72 ? 72+Math.floor((i-64)/2) : 76+Math.floor((i-72)/2)]);
+for (let i=0; i<8; i++) generatedEdges.push(['evolve',i*8+2,i*8+4+random(4)]);
+const generatedQuarters = [];
+for (let i=0; i<80; i++) {
+  if (i<64) {
+    generatedQuarters.push(i%8 ? generatedQuarters[i-1]+random(3) : 2020*4+i/8*3+random(3));
+  } else {
+    generatedQuarters.push(1+Math.max(...generatedEdges.filter(([type,,to]) => type === 'part' && to === i)
+      .map(([,from]) => generatedQuarters[from])));
+  }
+}
+datasets.push(example('八十个节点',Array.from({length:80},(_,i) => [
+  '认识 '+(i+1),Math.floor(generatedQuarters[i]/4)+'Q'+(1+generatedQuarters[i]%4),'模拟试验',
+  i<64 && i%11 === 5 ? 'open' : undefined
+]),generatedEdges));
+const dataset = get('dataset');
+datasets.forEach(({name},i) => dataset.add(new Option(name,i)));
+dataset.onchange = () => load(datasets[dataset.value]);
+load(datasets[0]);
+let lastWidth = scroll.clientWidth, lastHeight = innerHeight;
+function resize() {
+  if (scroll.clientWidth === lastWidth && innerHeight === lastHeight) return;
+  lastWidth = scroll.clientWidth;
+  lastHeight = innerHeight;
+  draw();
+}
+new ResizeObserver(resize).observe(scroll);
+window.addEventListener('resize',resize);
+</script>
+</body>
+</html>

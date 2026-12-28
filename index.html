@@ -11,6 +11,8 @@
     <script src="./core/reports.js" defer></script>
     <script src="./node_modules/chart.js/dist/chart.umd.js" defer></script>
     <script src="./core/review-activity.js" defer></script>
+    <script src="./core/growth.js" defer></script>
+    <script src="./core/growth-graph.js" defer></script>
     <script src="./core/project-desk.js" defer></script>
     <script src="./core/review.js" defer></script>
     <script src="./core/storage.js" defer></script>
@@ -253,8 +255,10 @@
           <div class="review-tabs" role="tablist" aria-label="复盘类型" id="review-tabs">
             <button type="button" role="tab" id="review-time-tab" class="active" aria-selected="true">时间复盘</button>
             <button type="button" role="tab" id="review-project" aria-selected="false">项目复盘</button>
+            <button type="button" role="tab" id="review-growth" aria-selected="false">成长复盘</button>
           </div>
           <section id="project-desk" hidden></section>
+          <section id="growth-desk" hidden></section>
           <div id="review-analysis">
           <div class="review-controls">
             <select id="review-period" aria-label="复盘周期" title="日、周、月、季度和年以时间管理选中日期为准">

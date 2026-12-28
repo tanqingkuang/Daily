@@ -6,7 +6,7 @@ test("旧记录重复 ID：同一份数据反复加载、编辑、合并及保�
   const r = { id: "dup", taskId: "a", date: "2026-01-01", start: "12:00", end: "13:00", content: "甲", note: "" };
   const legacy = 'duplicate:' + JSON.stringify([r.id,r.taskId,r.date,r.start,r.end,false,r.content,r.note]) + ':1';
   let raw = JSON.stringify({ ...seedState, records: [r, r, { ...r, id: "dup-2" }],
-    nodes: [{ kind: "project", review: { marks: [[legacy, "node"]] } }] });
+    nodes: [{ kind: "project", review: { marks: [[legacy, ["node"]]] } }] });
   const store = create({ location: { protocol:"file:" }, localStorage: {
     getItem: () => raw, setItem: (_, value) => { raw = value; },
   } });
@@ -20,7 +20,7 @@ test("旧记录重复 ID：同一份数据反复加载、编辑、合并及保�
   await store.save(first, { records });
   const after = await store.load();
   assert.deepEqual(after.records, records);
-  assert.deepEqual(after.nodes[0].review.marks, [["record:" + ids[1], "node"]]);
+  assert.deepEqual(after.nodes[0].review.marks, [["record:" + ids[1], ["node"]]]);
 });
 
 test("跨项目重复 ID 按原项目恢复普通标记，父项目保留原来处理过的全部来源", () => {
@@ -85,12 +85,12 @@ test("本地服务拒绝写入时保留原状态，重试提交完整数据", as
 });
 
 test("读取到更新版数据时明确拒绝，不回退到空白文件", async () => {
-  const store = create({ dailyWorkStorage: { loadState: async () => ({ schemaVersion: 4 }) } });
+  const store = create({ dailyWorkStorage: { loadState: async () => ({ schemaVersion: 5 }) } });
   await assert.rejects(store.load(), /更新的版本/);
 });
 
-test("浏览器提示在桌面应用中升级 v1 和 v2 数据", async () => {
-  for (const schemaVersion of [1, 2]) {
+test("浏览器提示在桌面应用中升级旧版数据", async () => {
+  for (const schemaVersion of [1, 2, 3]) {
     const store = create({ location: { protocol: "file:" }, localStorage: {
       getItem: () => JSON.stringify({ ...seedState, schemaVersion }),
     } });

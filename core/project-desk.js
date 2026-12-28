@@ -61,13 +61,20 @@ const ProjectDesk = (() => {
     const selected = new Set();
     const expanded = new Set();
     const drafts = new Map();
-    let projects, current, draft, dragging, showAll = false, busy = false;
+    let projects, current, draft, dragging, growth, growthEdges, query = "", showAll = false, busy = false;
     const lastKey = "daily-project-review";
     const pending = task => task.rows.filter(row => !current.marks.has(row.key));
     // Historical task decisions remain traceable but never participate in slice progress.
     const evidence = task => task.rows[0].date && current.marks.has(task.taskRow.key)
       ? [...task.rows, task.taskRow] : task.rows;
     const phase = p => p.node.review?.done ? "已复盘" : p.node.review ? "复盘中" : "未复盘";
+
+    const editedNodes = () => [...draft.edits.values()].map(edit => edit.node);
+    function visibleNodes() {
+      const referenced = new Set([...current.marks.values()].flat());
+      return DailyGrowth.merge(growth, editedNodes()).filter(node =>
+        node.projectId === current.node.id || referenced.has(node.id));
+    }
 
     function meters(project) {
       return progress(project).map(([n,total],i) =>
@@ -76,6 +83,8 @@ const ProjectDesk = (() => {
     }
 
     function render(state, work) {
+      growth = state.growth.nodes;
+      growthEdges = state.growth.edges;
       projects = collect(state, work);
       for (const p of projects) {
         const saved = drafts.get(p.node.id);
@@ -90,6 +99,7 @@ const ProjectDesk = (() => {
       const changed = p?.node.id !== current?.node.id;
       if (changed) {
         showAll = false;
+        query = "";
         expanded.clear();
         if (p) {
           const first = p.tasks.find(t => t.rows.some(r => !p.marks.has(r.key)));
@@ -102,7 +112,7 @@ const ProjectDesk = (() => {
       if (p) {
         draft = drafts.get(p.node.id) || {
           aim: p.node.review?.aim || "", gain: p.node.review?.gain || "",
-          nodes: structuredClone(p.node.review?.nodes || []), marks: p.marks,
+          edits: new Map(), marks: p.marks,
           base: JSON.stringify(p.node.review),
         };
       }
@@ -128,24 +138,25 @@ const ProjectDesk = (() => {
       if (done) {
         const prompt = remaining.length ? "还有 " + remaining.length + " 条记录未处理，全部忽略并完成复盘？" : "确认完成项目复盘？";
         if (!await confirm(prompt) || p !== current) return;
-        remaining.forEach(r => marks.set(r.key,null));
+        remaining.forEach(r => marks.set(r.key,[]));
       }
-      if (draft.base !== JSON.stringify(p.node.review)) {
+      if (draft.base !== JSON.stringify(p.node.review) || [...draft.edits].some(([id, edit]) =>
+        edit.base !== JSON.stringify(growth.find(node => node.id === id)))) {
         if (!await confirm("项目复盘已在其他位置更新，仍用当前草稿覆盖？") || p !== current) return;
       }
-      const { aim, gain, nodes } = draft;
-      const empty = !done && !aim.trim() && !gain.trim() && !nodes.length && !marks.size;
-      if (await write(p, empty ? null : { aim, gain, nodes, marks: [...marks], done })) {
+      const { aim, gain } = draft;
+      const empty = !done && !aim.trim() && !gain.trim() && !visibleNodes().some(node => node.projectId === p.node.id) && !marks.size;
+      if (await write(p, empty ? null : { aim, gain, marks: [...marks], done }, editedNodes())) {
         drafts.delete(p.node.id);
         refresh();
         if (!done && current?.node.id === p.node.id) find(".message").textContent = "已保存";
       }
     }
 
-    async function write(p,review) {
+    async function write(p,review,edits = []) {
       busy = root.inert = true;
       try {
-        return await save(p.node, review);
+        return await save(p.node, review, edits);
       } finally {
         busy = root.inert = false;
       }
@@ -168,7 +179,7 @@ const ProjectDesk = (() => {
     }
 
     function linked(node) {
-      return current.tasks.flatMap(t => evidence(t).filter(r => current.marks.get(r.key) === node.id)
+      return current.tasks.flatMap(t => evidence(t).filter(r => current.marks.get(r.key)?.includes(node.id))
         .map(r => [t.title,r.date,r.period,r.text].filter(Boolean).join(" · ")));
     }
 
@@ -177,34 +188,30 @@ const ProjectDesk = (() => {
       return `<article data-node="${i}">
         <div class="row"><span class="kind ${n.type === "问题" ? "question" : ""}">${esc(n.type)}</span>
         <strong class="grow">${esc(n.title)}</strong><button class="plain" data-do="edit" data-i="${i}" title="编辑节点">${icon("square-pen")}</button></div>
-        <p>${esc(n.body)}</p><div class="row"><small class="grow">${esc(n.tags)}</small>
+        <p>${esc(n.body)}</p><div class="row"><small class="grow">${esc(n.tags.join("、"))}</small>
         <button class="plain link" data-do="sources" data-i="${i}">${count ? "关联记录 " + count : "项目整体"}</button></div>
       </article>`;
     }
 
     function edit(i) {
-      const n = draft.nodes[i];
+      const n = visibleNodes()[i];
+      const base = n ? JSON.stringify(growth.find(node => node.id === n.id)) : undefined;
       popup(`<form>
         <h3>${n ? "编辑" : "新建"}成长节点</h3>
-        <label>类型 <select name="type"><option>结果</option><option ${n?.type === "问题" ? "selected" : ""}>问题</option></select></label>
-        <label>标题<input required autofocus name="title" value="${esc(n?.title || "")}"></label>
-        <label>描述<textarea rows="4" name="body">${esc(n?.body || "")}</textarea></label>
-        <label>标签<input name="tags" value="${esc(n?.tags || "")}"></label>
-        <div class="row"><small class="grow">${n ? "" : selected.size ? "关联已选 " + selected.size + " 条记录" : "关联项目整体"}</small>
+        ${DailyGrowth.fields(n, esc)}
+        <p role="alert"></p><div class="row"><small class="grow">${n ? "" : selected.size ? "关联已选 " + selected.size + " 条记录" : "关联项目整体"}</small>
         <button class="primary-button">确定</button></div></form>`);
       find("form").onsubmit = event => {
         event.preventDefault();
-        const values = Object.fromEntries(new FormData(event.target));
-        values.title = values.title.trim();
-        if (!values.title) return event.target.elements.title.focus();
-        if (n) {
-          Object.assign(n,values);
-          update();
-        } else {
-          const node = { ...values, id: crypto.randomUUID() };
-          draft.nodes.push(node);
-          process(selected,node.id);
+        const node = DailyGrowth.read(event.target, n ?? { projectId: current.node.id });
+        if (!node) return event.target.elements.title.focus();
+        if (node.type === "问题" && growthEdges.some(edge => edge.type === "组成" && edge.to === node.id)) {
+          event.target.querySelector("[role=alert]").textContent = DailyGrowth.summaryError;
+          return;
         }
+        draft.edits.set(node.id, { node, base: draft.edits.has(node.id) ? draft.edits.get(node.id).base : base });
+        if (n) update();
+        else process(selected, node.id);
       };
     }
 
@@ -216,6 +223,7 @@ const ProjectDesk = (() => {
         root.insertAdjacentHTML("beforeend", '<p>暂无待复盘项目</p><button class="secondary-button" data-do="history">查看已复盘</button>');
         return;
       }
+      const nodes = visibleNodes();
       root.insertAdjacentHTML("beforeend",`
       <div class="tools">
         <button class="secondary-button project" data-do="choose">${esc(current.title)} ▾</button>
@@ -229,55 +237,66 @@ const ProjectDesk = (() => {
       </div>
       <div class="columns"><section>
         <div class="tools"><h3>工作记录</h3><select aria-label="处理状态"><option>未处理</option><option ${showAll ? "selected" : ""}>全部记录</option></select>
+        <input type="search" aria-label="搜索工作记录" placeholder="搜索" value="${esc(query)}">
         <div class="grow"><button class="plain link" data-do="clear" title="取消全部勾选" aria-label="取消全部勾选"><span></span> ${icon("x")}</button></div>
         <button class="plain link" data-do="ignore">忽略</button><button class="secondary-button" data-do="link">关联</button></div>
         <div class="sheet list"></div></section>
-        <section><div class="tools"><h3 class="grow">结果与问题 <small>${draft.nodes.length}</small></h3>
+        <section><div class="tools"><h3 class="grow">结果与问题 <small>${nodes.length}</small></h3>
         <button class="secondary-button" data-do="new">${icon("plus")}新建成长节点</button></div>
-        <div class="sheet">${draft.nodes.map(nodeHtml).join("") || '<p class="empty">暂无结果或问题</p>'}</div></section>
+        <div class="sheet">${nodes.map(nodeHtml).join("") || '<p class="empty">暂无结果或问题</p>'}</div></section>
       </div>`);
-      find(".tools select").onchange = () => { showAll = !showAll; selected.clear(); draw(); };
+      find(".tools select").onchange = () => { showAll = !showAll; selected.clear(); drawList(); };
+      const search = find("input[type=search]");
+      const searchList = () => { query = search.value; drawList(); };
+      search.oninput = event => { if (!event.isComposing) searchList(); };
+      search.oncompositionend = searchList;
       root.querySelectorAll(".notes textarea").forEach(el => {
         el.oninput = () => { draft[el.name] = el.value; dirty(); };
       });
       drawList();
-      lucide.createIcons();
       root.querySelectorAll(".sheet").forEach((el,i) => { el.scrollTop = scroll[i] || 0; });
     }
 
     const check = title => `<input type="checkbox" title="${title}" aria-label="${title}">`;
     function drawList() {
       const list = find(".list");
+      const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const searching = words.length > 0;
+      const nodes = new Map(visibleNodes().map(node => [node.id, node]));
       list.innerHTML = current.tasks.map((task,i) => {
         const left = pending(task);
-        if (!showAll && !left.length) return "";
-        return `<details data-task="${i}" ${expanded.has(task.id) ? "open" : ""}>
+        const rows = evidence(task);
+        const matches = row => (searching || showAll || !current.marks.has(row.key)) &&
+          words.every(word => [task.title, row.date, row.text].join(" ").toLowerCase().includes(word));
+        if (!rows.some(matches)) return "";
+        return `<details data-task="${i}" ${searching || expanded.has(task.id) ? "open" : ""}>
         <summary>${icon("chevron-right")}${left.length ? check("选中整项未处理记录") : ""}
         <b class="grow">${esc(task.title)}</b>
         <small>${!left.length ? "已处理" : task.rows[0].date ? left.length + " 片未处理" : "未处理"}</small>
         <b title="全部投入">${duration(task.minutes)}</b></summary>
-        ${evidence(task).map((row,j) => {
+        ${rows.map((row,j) => {
           const mark = current.marks.get(row.key);
-          if (!showAll && mark !== undefined) return "";
-          const node = draft.nodes.find(n => n.id === mark);
+          if (!matches(row)) return "";
+          const title = mark?.map(id => nodes.get(id)?.title).filter(Boolean).join("、") ?? "";
           return `<div class="record" data-index="${j}">
-            ${mark === undefined ? check("选择记录") : `<small title="${esc(node?.title || "")}">${mark ? "已关联" : "已忽略"}</small>
+            ${check("选择记录")}${mark === undefined ? "" : `<small title="${esc(title)}">${mark.length > 1 ? "已关联 " + mark.length : mark.length ? "已关联" : "已忽略"}</small>
             <button class="plain link" data-do="undo">撤销</button>`}
             ${row.date ? `<small>${esc(row.date)}<br>${esc(row.period)}</small>` : ""}
             <span class="grow">${esc(row.text)}</span>${row.date ? duration(row.minutes) : ""}</div>`;
         }).join("")}</details>`;
-      }).join("") || '<p class="empty">暂无未处理记录</p>';
+      }).join("") || `<p class="empty">${searching ? "没有符合条件的记录" : "暂无未处理记录"}</p>`;
       list.querySelectorAll("details").forEach(el => {
         const task = current.tasks[el.dataset.task];
         el.ontoggle = () => {
-          if (!el.isConnected) return;
+          if (!el.isConnected || searching) return;
           if (el.open) expanded.add(task.id);
           else expanded.delete(task.id);
         };
         enable(el.querySelector("summary"), pending(task));
-        el.querySelectorAll(".record").forEach(row => enable(row,[task.rows[row.dataset.index]]));
+        el.querySelectorAll(".record").forEach(row => enable(row,[evidence(task)[row.dataset.index]]));
       });
       updateSelection();
+      lucide.createIcons();
     }
 
     function enable(el,rows) {
@@ -301,14 +320,15 @@ const ProjectDesk = (() => {
     function updateSelection() {
       root.querySelectorAll("details").forEach(el => {
         const box = el.querySelector("summary input");
-        if (!box) return;
         const task = current.tasks[el.dataset.task];
         const left = pending(task);
         const count = left.filter(r => selected.has(r.key)).length;
-        box.checked = count === left.length;
-        box.indeterminate = count > 0 && !box.checked;
+        if (box) {
+          box.checked = count === left.length;
+          box.indeterminate = count > 0 && !box.checked;
+        }
         el.querySelectorAll(".record input").forEach(input => {
-          input.checked = selected.has(task.rows[input.closest(".record").dataset.index].key);
+          input.checked = selected.has(evidence(task)[input.closest(".record").dataset.index].key);
         });
       });
       find('[data-do="clear"]').hidden = !selected.size;
@@ -335,7 +355,7 @@ const ProjectDesk = (() => {
       e.preventDefault();
       const keys = dragging;
       clearDrag();
-      process(keys,draft.nodes[target.dataset.node].id);
+      process(keys,visibleNodes()[target.dataset.node].id);
     };
 
     function update() {
@@ -345,7 +365,10 @@ const ProjectDesk = (() => {
     }
     function process(keys,mark) {
       for (const key of keys) {
-        current.marks.set(key,mark);
+        const ids = current.marks.get(key) ?? [];
+        if (mark === null) {
+          if (!current.marks.has(key)) current.marks.set(key, []);
+        } else if (!ids.includes(mark)) current.marks.set(key, [...ids, mark]);
         selected.delete(key);
       }
       update();
@@ -380,20 +403,20 @@ const ProjectDesk = (() => {
           return update();
         }
         case "link":
-          return popup(`<h3>关联 ${selected.size} 条记录</h3>` + draft.nodes.map((n,j) =>
+          return popup(`<h3>关联 ${selected.size} 条记录</h3>` + visibleNodes().map((n,j) =>
             `<button class="plain choose" data-do="attach" data-i="${j}">${esc(n.type)} · ${esc(n.title)}</button>`).join("") +
             '<button class="secondary-button" data-do="new">新建成长节点</button>');
-        case "attach": return process(selected,draft.nodes[i].id);
+        case "attach": return process(selected,visibleNodes()[i].id);
         case "new": return edit();
         case "edit": return edit(i);
         case "sources": {
-          const node = draft.nodes[i];
+          const node = visibleNodes()[i];
           return popup(`<h3>${esc(node.title)}</h3>` +
             (linked(node).map(line => `<p>${esc(line)}</p>`).join("") || `<p>${esc(current.title)}</p>`));
         }
       }
     };
-    return { render };
+    return { render, hasDrafts: () => drafts.size > 0 };
   }
   return { create, collect, progress };
 })();

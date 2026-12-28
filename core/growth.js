@@ -1,0 +1,481 @@
+const DailyGrowth = (() => {
+  const parseTags = text => [...new Set(text.split(/[、，,]/).map(tag => tag.trim()).filter(Boolean))];
+
+  function merge(nodes, edits) {
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    for (const node of edits) byId.set(node.id, node);
+    return [...byId.values()];
+  }
+
+  function filter(nodes, { query = "", tag = "", status = "", projectName = () => "", summaries = new Set() }) {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return nodes.filter(node => {
+      const question = node.type === "问题";
+      const statuses = question ? ["question", node.solved ? "solved" : "open"] : summaries.has(node.id) ? ["result", "summary"] : ["result"];
+      const text = [node.title, node.body, ...node.tags, node.formed, projectName(node.projectId)].join(" ").toLowerCase();
+      return (!tag || node.tags.includes(tag)) && (!status || statuses.includes(status)) && words.every(word => text.includes(word));
+    });
+  }
+
+  const directed = type => type === "演进" || type === "组成";
+  const same = (a, b) => a.type === b.type && (a.from === b.from && a.to === b.to ||
+    !directed(a.type) && a.from === b.to && a.to === b.from);
+  const owners = (growth, id) => [...new Set(growth.edges.filter(e => e.type === "组成" && e.from === id).map(e => e.to))];
+
+  function mainOwner(growth, id) {
+    const ids = owners(growth, id);
+    const main = growth.nodes.find(node => node.id === id)?.mainId;
+    return ids.includes(main) ? main : ids[0];
+  }
+
+  function ancestors(growth, id, type) {
+    const seen = new Set([id]);
+    const pending = [id];
+    while (pending.length) {
+      const to = pending.pop();
+      for (const edge of growth.edges) {
+        if (edge.to !== to || !directed(edge.type) || (type && edge.type !== type) || seen.has(edge.from)) continue;
+        seen.add(edge.from);
+        pending.push(edge.from);
+      }
+    }
+    seen.delete(id);
+    return seen;
+  }
+
+  function link(growth, additions) {
+    const edges = [...growth.edges];
+    const nodes = new Map(growth.nodes.map(node => [node.id, node]));
+    for (const edge of additions) {
+      const { type, from, to } = edge;
+      if (!nodes.has(from) || !nodes.has(to)) return { error: "节点不存在" };
+      if (from === to) return { error: "不能和自己建立关系" };
+      if (!["演进", "组成", "对照", "相关"].includes(type)) return { error: "关系类型无效" };
+      if (type === "组成" && nodes.get(to).type !== "结果") return { error: "只有结果可以由其他节点组成" };
+      const index = edges.findIndex(other => same(edge, other));
+      if (index >= 0) edges[index] = { ...edges[index], why: edge.why ?? "" };
+      else {
+        if (directed(type) && ancestors({ edges }, from, type).has(to)) return { error: "这样会绕成圈，请检查方向" };
+        edges.push({ ...edge, why: edge.why ?? "" });
+      }
+    }
+    return { growth: { ...growth, edges } };
+  }
+
+  function withoutMain(node) {
+    const { mainId, ...rest } = node;
+    return rest;
+  }
+
+  function unlink(growth, edge) {
+    const removed = growth.edges.find(other => same(edge, other));
+    if (!removed) return { growth };
+    const nodes = removed.type === "组成" ? growth.nodes.map(node =>
+      node.id === removed.from && node.mainId === removed.to ? withoutMain(node) : node) : growth.nodes;
+    return { growth: { ...growth, nodes, edges: growth.edges.filter(other => other !== removed) } };
+  }
+
+  function updateMarks(nodes, source, target) {
+    const records = new Set(), reopened = new Set();
+    const updated = nodes.map(node => {
+      if (!node.review?.marks.some(([, ids]) => ids.includes(source))) return node;
+      const marks = node.review.marks.flatMap(([key, ids]) => {
+        if (!ids.includes(source)) return [[key, ids]];
+        records.add(key);
+        const next = target === undefined ? ids.filter(id => id !== source) :
+          [...new Set(ids.map(id => id === source ? target : id))];
+        if (!next.length) reopened.add(key);
+        return next.length ? [[key, next]] : [];
+      });
+      return { ...node, review: { ...node.review, marks } };
+    });
+    return { nodes: updated, records: records.size, reopened: reopened.size };
+  }
+
+  function remove(state, id) {
+    const { growth } = state;
+    if (!growth.nodes.some(node => node.id === id)) return { error: "节点不存在" };
+    const edges = growth.edges.filter(e => e.from === id || e.to === id);
+    const { nodes, records, reopened } = updateMarks(state.nodes, id);
+    return { changes: { nodes, growth: { ...growth, edges: growth.edges.filter(e => !edges.includes(e)),
+      nodes: growth.nodes.filter(node => node.id !== id).map(node => node.mainId === id ? withoutMain(node) : node) } },
+    impact: { edges, records, reopened } };
+  }
+
+  function combine(state, sourceId, targetId) {
+    const { growth } = state;
+    const source = growth.nodes.find(node => node.id === sourceId);
+    const target = growth.nodes.find(node => node.id === targetId);
+    if (!source || !target) return { error: "节点不存在" };
+    if (source === target) return { error: "不能合并同一个节点" };
+    if (source.type !== target.type) return { error: "结果和问题不能合并，可以用演进连起来" };
+    const replace = id => id === sourceId ? targetId : id;
+    const edges = [];
+    for (const edge of growth.edges) {
+      const from = replace(edge.from), to = replace(edge.to);
+      if (from === to) continue;
+      const next = { ...edge, from, to };
+      const index = edges.findIndex(other => same(next, other));
+      if (index < 0) edges.push(next);
+      else if (!edges[index].why && next.why) edges[index] = { ...edges[index], why: next.why };
+    }
+    if (edges.some(e => directed(e.type) && ancestors({ edges }, e.from, e.type).has(e.to))) {
+      return { error: "合并后关系会绕成圈，请先调整" };
+    }
+    const merged = { ...target, tags: [...new Set([...target.tags, ...source.tags])],
+      formed: target.formed || source.formed, projectId: target.projectId || source.projectId,
+      body: [target.body, `合并自「${source.title}」${source.body ? "\n" + source.body : ""}`].filter(Boolean).join("\n\n") };
+    const growthNodes = growth.nodes.filter(node => node !== source).map(node => {
+      const valid = id => id !== node.id && owners({ edges }, node.id).includes(id);
+      const mainId = [node.mainId, ...(node === target ? [source.mainId] : [])].map(replace).find(valid);
+      const next = node === target ? merged : node;
+      return mainId === next.mainId ? next : mainId === undefined ? withoutMain(next) : { ...next, mainId };
+    });
+    const retained = growth.edges.filter(e => e.from !== sourceId && e.to !== sourceId);
+    const transferred = edges.filter(e => !retained.some(other => same(e, other))).length;
+    const { nodes, records } = updateMarks(state.nodes, sourceId, targetId);
+    return { changes: { nodes, growth: { ...growth, nodes: growthNodes, edges } }, impact: { edges: transferred, records } };
+  }
+
+  const summaryError = "综合结果不能改成问题，请先断开它的组成";
+
+  function fields(node = {}, esc) {
+    return `<label>类型 <select name="type"><option>结果</option><option value="问题" ${node.type === "问题" ? "selected" : ""}>问题</option></select></label>
+      <label>标题<input name="title" required autofocus value="${esc(node.title ?? "")}"></label>
+      <label>描述<textarea name="body" rows="4">${esc(node.body ?? "")}</textarea></label>
+      <label>标签<input name="tags" placeholder="用顿号或逗号隔开" value="${esc(node.tags?.join("、") ?? "")}"></label>
+      <label>形成时间<input name="formed" pattern="[0-9]{4}([Qq][1-4])?" placeholder="可不填，如 2026 或 2026Q4" value="${esc(node.formed ?? "")}"></label>
+      <label class="growth-solved">已解决 <input type="checkbox" name="solved" ${node.solved ? "checked" : ""}></label>`;
+  }
+
+  function read(form, node = {}) {
+    const { type, title, body, tags, formed, solved, projectId } = Object.fromEntries(new FormData(form));
+    if (!title.trim()) return null;
+    const result = { ...node, id: node.id ?? globalThis.crypto.randomUUID(), type, title: title.trim(),
+      body, tags: parseTags(tags), formed: formed.toUpperCase(),
+      projectId: projectId === undefined ? node.projectId ?? null : projectId || null };
+    if (type === "问题") result.solved = solved !== undefined;
+    else delete result.solved;
+    return result;
+  }
+
+  function create(root, { escape: esc, save, refresh, blocked = () => "", notify }) {
+    const find = selector => root.querySelector(selector);
+    const unassigned = "不属于任何项目";
+    const labels = { result: "结果", summary: "综合结果", open: "未解决的问题", solved: "已解决的问题" };
+    const statusOf = node => node.type === "结果" ? (summaries.has(node.id) ? "summary" : "result") : node.solved ? "solved" : "open";
+    let nodes, projects, sources, workTree, busy, state, summaries, selectedId;
+    let displayMode, graphMode, sharing = [];
+    root.innerHTML = `<dialog></dialog><div class="tools">
+      <div class="growth-segment" role="group" aria-label="显示方式">
+        <button data-display="graph">图谱</button><button data-display="list">列表</button>
+      </div>
+      <input type="search" aria-label="搜索成长节点" placeholder="搜索">
+      <select aria-label="标签"></select>
+      <select aria-label="节点范围"><option value="">全部</option><option value="result">结果</option>
+      <option value="summary">综合结果</option><option value="question">问题</option><option value="open">未解决</option><option value="solved">已解决</option></select>
+      <button class="primary-button growth-new">新建成长节点</button></div>
+      <div class="row growth-legend">${Object.entries(labels).map(([key, label]) =>
+        `<small><i class="${key}"></i>${label}</small>`).join("")}<span class="row growth-line-legend" hidden>${GrowthGraph.legend}</span><small role="status"></small></div><div class="growth-columns"><div class="growth-graph" hidden></div><div class="growth-grid"></div><aside aria-label="节点详情"></aside></div>`;
+    const dialog = find("dialog");
+    const search = find("input");
+    const [tag, status] = root.querySelectorAll("select");
+    const projectName = id => projects.get(id)?.title ?? unassigned;
+
+    const graphRoot = find(".growth-graph");
+    const graph = GrowthGraph.create(graphRoot, {
+      escape: esc, projectName, onChange: draw, onSelect: id => { if (!busy) select(id); },
+    });
+
+    function render(next, work) {
+      state = next;
+      summaries = new Set(state.growth.edges.filter(edge => edge.type === "组成").map(edge => edge.to));
+      nodes = state.growth.nodes;
+      if (!nodes.some(node => node.id === selectedId)) selectedId = null;
+      workTree = work;
+      projects = new Map(ProjectDesk.collect(state, work).map(project => [project.node.id, project]));
+      sources = new Map();
+      for (const project of projects.values()) {
+        for (const task of project.tasks) {
+          for (const row of new Set([...task.rows, task.taskRow])) {
+            for (const id of project.marks.get(row.key) ?? []) {
+              if (!sources.has(id)) sources.set(id, new Map());
+              sources.get(id).set(row.key, [project.title, task.title, row.date, row.period, row.text].filter(Boolean).join(" · "));
+            }
+          }
+        }
+      }
+      const selected = tag.value;
+      tag.innerHTML = '<option value="">全部标签</option>' + [...new Set(nodes.flatMap(node => node.tags))].sort().map(value =>
+        `<option value="${esc(value)}">${esc(value)}</option>`).join("");
+      if ([...tag.options].some(option => option.value === selected)) tag.value = selected;
+      draw();
+    }
+
+    function draw() {
+      const shown = filter(nodes, { query: search.value, tag: tag.value, status: status.value, projectName, summaries });
+      find("[role=status]").textContent = shown.length === nodes.length ? `共 ${nodes.length} 个` : `${shown.length} / ${nodes.length}`;
+      graphMode = (displayMode ?? (state.growth.edges.length ? "graph" : "list")) === "graph";
+      root.querySelectorAll("[data-display]").forEach(button =>
+        button.setAttribute("aria-pressed", (button.dataset.display === "graph") === graphMode));
+      graphRoot.hidden = find(".growth-line-legend").hidden = !graphMode;
+      const grid = find(".growth-grid");
+      grid.hidden = graphMode;
+      if (graphMode) {
+        const matching = new Set(shown.map(node => node.id));
+        sharing = graph.render(state.growth, { selected: selectedId, matches: node => matching.has(node.id) });
+      } else grid.innerHTML = shown.map(node => {
+        const status = statusOf(node);
+        const count = owners(state.growth, node.id).length;
+        const label = esc(`${labels[status]} · ${node.title}`);
+        return `<article data-id="${esc(node.id)}" class="${status}${node.id === selectedId ? " selected" : ""}" title="${label}" aria-label="${label}">
+          <button class="plain growth-title" aria-pressed="${node.id === selectedId}" aria-label="${label}">${esc(node.title)}</button><p>${esc(node.body)}</p>
+          <small>${esc([projectName(node.projectId), node.formed, node.tags.join("、"),
+            `依据 ${sources.get(node.id)?.size ?? 0}`, count > 1 ? `属于 ${count} 处` : ""].filter(Boolean).join(" · "))}</small>
+          ${node.type === "结果" ? "" : `<div><button class="plain link growth-toggle">${node.solved ? "重新打开" : "标记已解决"}</button></div>`}</article>`;
+      }).join("") || `<p>${nodes.length ? "没有符合条件的节点" : GrowthGraph.empty}</p>`;
+      find("aside").innerHTML = details(byId(selectedId));
+    }
+
+    const byId = id => nodes.find(node => node.id === id);
+    const toggleLabel = node => node.solved ? "重新打开" : "标记已解决";
+    const other = (edge, id) => byId(edge.from === id ? edge.to : edge.from);
+    const nodeButton = node => `<button class="plain link" data-select="${esc(node.id)}">${esc(node.title)}</button>`;
+
+    function select(id) {
+      const focusedCard = document.activeElement?.closest(".growth-title");
+      selectedId = id;
+      if (!graphMode && id && !filter(nodes, { query: search.value, tag: tag.value, status: status.value, projectName, summaries }).some(node => node.id === id)) {
+        search.value = tag.value = status.value = "";
+      }
+      draw();
+      if (graphMode) return;
+      const card = [...root.querySelectorAll("article")].find(card => card.dataset.id === (id ?? focusedCard?.closest("article").dataset.id));
+      if (focusedCard) card?.querySelector(".growth-title").focus({ preventScroll: true });
+      if (id) card?.scrollIntoView({ block: "nearest" });
+    }
+
+    function details(node) {
+      if (!node) return "<h3>还没解决的问题</h3>" + nodes.filter(n => n.type === "问题" && !n.solved)
+        .map(n => `<div>${nodeButton(n)}</div>`).join("");
+      const { id } = node;
+      const edges = state.growth.edges.filter(edge => edge.from === id || edge.to === id);
+      const primary = mainOwner(state.growth, id);
+      const belongs = edges.filter(e => e.type === "组成" && e.from === id).sort((a, b) => (b.to === primary) - (a.to === primary));
+      const parts = edges.filter(e => e.type === "组成" && e.to === id);
+      const incoming = edges.filter(e => e.type === "演进" && e.to === id);
+      const section = (title, rows) => rows.length ? `<section><h4>${title}</h4>${rows.join("")}</section>` : "";
+      const direct = (edge, extra = "") => {
+        const peer = other(edge, id);
+        const index = state.growth.edges.indexOf(edge);
+        return `<div>${nodeButton(peer)} <small>${esc(edge.type)}${edge.why ? " · 为什么：" + esc(edge.why) : ""}</small> ${extra}
+          <button class="plain link" data-edit-edge="${index}" aria-label="修改与 ${esc(peer.title)} 的关系">修改</button>
+          <button class="plain link" data-unlink="${index}" aria-label="断开与 ${esc(peer.title)} 的关系">断开</button></div>`;
+      };
+      const origins = [...ancestors(state.growth, id)].filter(key => !parts.some(e => e.from === key) || incoming.some(e => e.from === key))
+        .map(byId).sort((a, b) => a.formed.localeCompare(b.formed)).map(n => {
+          const edge = incoming.find(e => e.from === n.id);
+          return edge ? direct(edge) : `<div>${nodeButton(n)}</div>`;
+        });
+      return `<h3>${esc(node.title)}</h3>
+        <small>${esc([labels[statusOf(node)], node.formed, projectName(node.projectId), node.tags.join("、")].filter(Boolean).join(" · "))}</small>
+        <p>${esc(node.body)}</p><div class="row">
+        <button class="plain link" data-growth-action="edit">编辑</button>
+        ${node.type === "问题" ? `<button class="plain link" data-growth-action="toggle">${toggleLabel(node)}</button>` : ""}
+        <button class="plain link" data-growth-action="link">添加关系</button>
+        ${graphMode ? '<button class="plain link" data-growth-action="near">只看它周围</button>' : ""}
+        ${graphMode && summaries.has(id) ? '<button class="plain link" data-growth-action="expand">展开它的组成</button>' : ""}
+        <button class="plain link" data-growth-action="combine">合并</button>
+        <button class="plain link" data-growth-action="remove">删除</button></div>
+        ${section("归属", belongs.map(e => direct(e, belongs.length < 2 ? "" : e.to === primary ? "<small>主要归属</small>" :
+          `<button class="plain link" data-main="${esc(e.to)}">设为主要归属</button>`)))}
+        ${section("组成", parts.map(e => direct(e)))}
+        ${graphMode ? section("共用的节点", sharing.map(({ node: peer, count }) =>
+          `<div>${nodeButton(peer)} <small>共用 ${count} 个</small></div>`)) : ""}
+        ${section("来路", origins)}
+        ${section("后来", edges.filter(e => e.type === "演进" && e.from === id).map(e => direct(e)))}
+        ${section("对照与相关", edges.filter(e => !directed(e.type)).map(e => direct(e)))}
+        ${section("依据", [...(sources.get(id)?.values() ?? [])].map(line => `<p>${esc(line)}</p>`))}`;
+    }
+
+    async function persist(changes, id = selectedId) {
+      busy = true;
+      try {
+        if (!await save(changes)) return false;
+        if (dialog.open) dialog.close();
+        selectedId = id;
+        refresh();
+        if (id && !graphMode) select(id);
+        return true;
+      } finally { busy = false; }
+    }
+
+    const nodeChanges = node => ({ growth: { ...state.growth, nodes: merge(nodes, [node]) } });
+
+    function popup(title, content, submit, label = "确定") {
+      dialog.innerHTML = `<form><h3>${title}</h3>${content}<p role="alert"></p>
+        <div class="end row"><button class="primary-button">${label}</button>
+        <button type="button" class="secondary-button" ${label === "删除" ? "autofocus" : ""}>取消</button></div></form>`;
+      const form = dialog.querySelector("form");
+      form.querySelector("[type=button]").onclick = () => { if (!busy) dialog.close(); };
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (busy) return;
+        const alert = form.querySelector("[role=alert]");
+        const result = submit(form);
+        if (!result) return;
+        if (result.error) {
+          alert.textContent = result.error;
+          return;
+        }
+        const button = form.querySelector(".primary-button");
+        button.disabled = true;
+        try {
+          if (!await persist(result.changes, result.id === undefined ? selectedId : result.id)) alert.textContent = "保存失败，请重试";
+        } catch {
+          alert.textContent = "保存失败，请重试";
+        } finally { button.disabled = false; }
+      };
+      dialog.showModal();
+      return form;
+    }
+
+    function edit(node) {
+      const lines = [...(sources.get(node?.id)?.values() ?? [])];
+      popup(`${node ? "编辑" : "新建"}成长节点`, `${fields(node, esc)}
+        <label>来源项目 <select name="projectId"><option value="">${unassigned}</option>
+        ${[...projects.values()].map(project => `<option value="${esc(project.node.id)}"
+          ${project.node.id === node?.projectId ? "selected" : ""}>${esc(project.title)}${workTree.archivedAncestor(project.node) ? "（已归档）" : ""}</option>`).join("")}</select></label>
+        ${lines.length ? "<h3>依据</h3>" + lines.map(line => `<p>${esc(line)}</p>`).join("") : ""}`, form => {
+        const updated = read(form, node);
+        if (!updated) return void form.elements.title.focus();
+        if (updated.type === "问题" && summaries.has(updated.id)) return { error: summaryError };
+        return { changes: nodeChanges(updated), id: updated.id };
+      });
+    }
+
+    const picker = '<input type="search" aria-label="查找节点" placeholder="查找节点"><div class="growth-picker"></div>';
+    function pick(form, candidates, chosen, multiple, change = () => {}) {
+      const input = form.querySelector("[type=search]");
+      const list = form.querySelector(".growth-picker");
+      const show = () => {
+        list.innerHTML = filter(candidates, { query: input.value, projectName }).map(n =>
+          `<label><input type="${multiple ? "checkbox" : "radio"}" name="peer" value="${esc(n.id)}"
+          ${chosen.has(n.id) ? "checked" : ""}> ${esc(n.title)} <small>${esc(projectName(n.projectId))}</small></label>`).join("");
+      };
+      list.onchange = ({ target }) => {
+        if (!multiple) chosen.clear();
+        if (target.checked) chosen.add(target.value);
+        else chosen.delete(target.value);
+        change();
+      };
+      input.oninput = show;
+      show();
+    }
+
+    function relation(node, edge) {
+      const options = [
+        ["演进", true, "来路：从所选节点发展到这里"], ["演进", false, "后来：从这里发展到所选节点"],
+        ["组成", false, "归属：这里是所选节点的一部分"], ["组成", true, "组成：所选节点是这里的一部分"],
+        ["对照", false, "对照：放在一起比较"], ["相关", false, "相关：有联系，还说不清"],
+      ].filter(([type, reverse]) => !(node.type === "问题" && type === "组成" && reverse));
+      const initial = edge ? options.findIndex(([type, reverse]) =>
+        type === edge.type && (!directed(type) || reverse === (edge.to === node.id))) : 0;
+      const chosen = new Set(edge ? [other(edge, node.id).id] : []);
+      const form = popup(edge ? "修改关系" : "添加关系", `<label>关系 <select name="relation" aria-label="关系">
+        ${options.map(([, , label], i) => `<option value="${i}" ${i === initial ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+        ${edge ? `<p>${esc(other(edge, node.id).title)}</p>` : picker}
+        <label>为什么<input name="why" value="${esc(edge?.why ?? "")}"></label>`, form => {
+        if (!chosen.size) return { error: "请选择节点" };
+        const [type, reverse] = options[form.elements.relation.value];
+        const why = form.elements.why.value.trim();
+        const additions = [...chosen].map(id => {
+          const next = { type, from: reverse ? id : node.id, to: reverse ? node.id : id, why };
+          // 重复添加时没写说明，保留原来的说明。
+          if (!why && !edge) next.why = state.growth.edges.find(old => same(old, next))?.why ?? "";
+          return next;
+        });
+        const base = edge && !same(edge, additions[0]) ? unlink(state.growth, edge).growth : state.growth;
+        const result = link(base, additions);
+        return result.error ? result : { changes: result };
+      });
+      if (!edge) pick(form, nodes.filter(n => n !== node), chosen, true);
+    }
+
+    function combineDialog(node) {
+      const chosen = new Set();
+      let preview;
+      const form = popup("合并节点", picker + '<div class="growth-keep"></div><p>合并后不能撤销</p>', () =>
+        preview ? { ...preview, id: form.elements.keep.value } : { error: "请选择节点" });
+      const keep = form.querySelector(".growth-keep");
+      function update() {
+        const peer = byId([...chosen][0]);
+        keep.innerHTML = [node, peer].map((n, i) => `<label><input type="radio" name="keep" value="${esc(n.id)}"
+          ${i === 0 ? "checked" : ""}> 保留「${esc(n.title)}」</label>`).join("") + '<p class="growth-impact"></p>';
+        count();
+      }
+      function count() {
+        const peer = [...chosen][0];
+        const target = form.elements.keep.value;
+        preview = combine(state, target === node.id ? peer : node.id, target);
+        const { impact, error } = preview;
+        keep.querySelector(".growth-impact").textContent = error ?? `转入关系 ${impact.edges} 条，依据 ${impact.records} 条`;
+        form.querySelector("[role=alert]").textContent = "";
+      }
+      keep.onchange = count;
+      pick(form, nodes.filter(n => n !== node && n.type === node.type), chosen, false, update);
+    }
+
+    function removeDialog(node) {
+      const result = remove(state, node.id);
+      const { edges, records, reopened } = result.impact;
+      popup("删除节点", `<p>${esc(node.title)}</p>${edges.slice(0, 8).map(edge =>
+        `<div>${esc(edge.type)} · ${esc(other(edge, node.id).title)}</div>`).join("")}
+        ${edges.length > 8 ? `<div>等 ${edges.length} 条</div>` : ""}
+        <p>断开关系 ${edges.length} 条，依据 ${records} 条，其中 ${reopened} 条回到未处理。</p>
+        ${summaries.has(node.id) ? "<p>组成它的节点都保留</p>" : ""}<p>删除后不能撤销</p>`,
+      () => ({ ...result, id: null }), "删除");
+    }
+
+    dialog.oncancel = event => { if (busy) event.preventDefault(); };
+    search.oninput = event => { if (!event.isComposing) draw(); };
+    search.oncompositionend = tag.onchange = status.onchange = draw;
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !root.closest("[hidden]") && !document.querySelector("dialog[open]") && selectedId && !busy) select(null);
+    });
+    root.onclick = event => {
+      if (busy || dialog.contains(event.target)) return;
+      const button = event.target.closest("button");
+      const data = button?.dataset ?? {};
+      if (data.display) {
+        displayMode = data.display;
+        return draw();
+      }
+      if (button?.matches(".growth-new")) return edit();
+      if (data.select !== undefined) return select(data.select);
+      const card = event.target.closest("article[data-id]");
+      if (card) {
+        const node = byId(card.dataset.id);
+        if (button?.matches(".growth-toggle")) return persist(nodeChanges({ ...node, solved: !node.solved }));
+        return select(selectedId === node.id ? null : node.id);
+      }
+      const node = byId(selectedId);
+      if (!node) return;
+      if (data.main !== undefined) return persist(nodeChanges({ ...node, mainId: data.main }));
+      if (data.unlink !== undefined) return persist(unlink(state.growth, state.growth.edges[data.unlink]));
+      if (data.editEdge !== undefined) return relation(node, state.growth.edges[data.editEdge]);
+      if (data.growthAction === "near" || data.growthAction === "expand") return graph.open(node.id, data.growthAction === "near");
+      if (data.growthAction === "edit") return edit(node);
+      if (data.growthAction === "toggle") return persist(nodeChanges({ ...node, solved: !node.solved }));
+      if (data.growthAction === "link") return relation(node);
+      if (data.growthAction === "combine" || data.growthAction === "remove") {
+        const message = blocked();
+        if (message) return notify(message);
+        return data.growthAction === "combine" ? combineDialog(node) : removeDialog(node);
+      }
+    };
+    return { render };
+  }
+  return { parseTags, merge, filter, fields, read, owners, mainOwner, ancestors, link, unlink, remove, combine, summaryError, create };
+})();
+if (typeof module !== "undefined") module.exports = DailyGrowth;

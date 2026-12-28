@@ -1,9 +1,9 @@
 const DailyStorage = (() => {
   const STORAGE_KEY = "daily-work-tracker-state-v4";
-  const seedState = { schemaVersion: 3, nodes: [{
+  const seedState = { schemaVersion: 4, nodes: [{
     id: "task-temp", kind: "task", parentId: null, name: "临时工作", fixed: true,
     order: 0, createdAt: "1970-01-01T00:00:00.000Z",
-  }], records: [], plans: {} };
+  }], records: [], plans: {}, growth: { nodes: [], edges: [] } };
 
   // Main and mini windows can load the same file before either writes it.
   // Reserve existing IDs first and assign the same replacements on every read.
@@ -56,9 +56,9 @@ const DailyStorage = (() => {
     });
     const nodes = value.nodes.map(n => {
       if (!n.review) return n;
-      const marks = n.review.marks.flatMap(([key, target]) => {
+      const marks = n.review.marks.flatMap(([key, ids]) => {
         const keys = sources.get(n)?.get(key) ?? [remap.get(key) ?? key];
-        return keys.map(source => [source, target]);
+        return keys.map(source => [source, ids]);
       });
       return { ...n, review: { ...n.review, marks } };
     });
@@ -66,8 +66,8 @@ const DailyStorage = (() => {
   }
 
   function normalizeState(value) {
-    if (value?.schemaVersion > 3) throw new Error("数据文件来自更新的版本");
-    if (value?.schemaVersion !== 3) throw new Error("请在桌面应用中升级旧版数据");
+    if (value?.schemaVersion > 4) throw new Error("数据文件来自更新的版本");
+    if (value?.schemaVersion !== 4) throw new Error("请在桌面应用中升级旧版数据");
     return normalizeRecordIds(value);
   }
 

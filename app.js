@@ -31,7 +31,7 @@ async function loadStateFromStorage() {
     if (isMini && (loaded.waitingForFull || loaded.migration)) return null;
     if (loaded.migration) {
       const version = loaded.migration;
-      if (!(await showMessage(`需要升级到新版数据格式以支持多级项目。升级前会自动备份为 daily-data.v${version}-backup-YYYYMMDD-HHmmss.json，升级后旧版程序无法打开。是否继续？`, true))) {
+      if (!(await showMessage(`需要升级数据格式，以支持成长复盘。请先在其他电脑上退出应用并换成新版，旧版将无法打开升级后的数据。升级前会自动备份为 daily-data.v${version}-backup-YYYYMMDD-HHmmss.json。是否继续？`, true))) {
         await showMessage("未升级，应用将退出");
         await storage.cancelMigration();
         return null;
@@ -907,13 +907,22 @@ let reviewDetailId = null;
 let reviewChart;
 const projectDesk = ProjectDesk.create(document.getElementById("project-desk"), {
   escape: escapeHtml, confirm: message => showMessage(message, true),
-  async save(project, review) {
+  async save(project, review, edits) {
     if (!state.nodes.includes(project)) return false;
-    if (!review && !project.review) return true;
+    if (!review && !project.review && !edits.length) return true;
     const updated = { ...project, review };
     if (!review) delete updated.review;
-    return saveChanges({ nodes: state.nodes.map(node => node === project ? updated : node) });
+    const changes = { nodes: state.nodes.map(node => node === project ? updated : node) };
+    if (edits.length) changes.growth = { ...state.growth, nodes: DailyGrowth.merge(state.growth.nodes, edits) };
+    return saveChanges(changes);
   },
+  refresh: renderReview,
+});
+const growthDesk = DailyGrowth.create(document.getElementById("growth-desk"), {
+  escape: escapeHtml,
+  save: saveChanges,
+  blocked: () => projectDesk.hasDrafts() ? "项目复盘有未保存的修改，请先保存。" : "",
+  notify: showMessage,
   refresh: renderReview,
 });
 const reviewRange = () => ({ start: reviewControl("start").value, end: reviewControl("end").value });
@@ -972,15 +981,17 @@ function setReviewPeriod() {
 function renderReview() {
   const level = reviewControl("level").value;
   const project = reviewControl("project").classList.contains("active");
+  const growth = reviewControl("growth").classList.contains("active");
   const mode = reviewControl("mode").querySelector(".active").id.slice("review-".length);
-  reviewControl("mode").hidden = project;
+  reviewControl("mode").hidden = project || growth;
   document.getElementById("project-desk").hidden = !project;
-  reviewControl("analysis").hidden = project;
-  if (project) {
+  document.getElementById("growth-desk").hidden = !growth;
+  reviewControl("analysis").hidden = project || growth;
+  if (project || growth) {
     reviewChart?.destroy();
     reviewChart = reviewReport = null;
     reviewControl("results").replaceChildren();
-    projectDesk.render(state, work);
+    (growth ? growthDesk : projectDesk).render(state, work);
     return;
   }
   const time = mode === "time";
@@ -1105,7 +1116,7 @@ function bindReview() {
     if (event.key === "Enter") filterDetails(event);
   };
   reviewControl("view").onchange = ({ target }) => {
-    if (target.closest("#project-desk")) return;
+    if (target.closest("#project-desk, #growth-desk")) return;
     if (target.dataset.reviewFilter) {
       const set = reviewFilters[target.dataset.reviewFilter];
       const id = JSON.parse(target.value);
@@ -2008,8 +2019,8 @@ function bindTreeEditing(map, editTask) {
 }
 
 async function deleteTreeNode(node) {
-  if (node.review) {
-    await showMessage("此项目已有复盘内容，请归档保留。");
+  if (node.review || state.growth.nodes.some(entry => entry.projectId === node.id)) {
+    await showMessage("此项目已有复盘内容或成长节点，请归档保留。");
     return;
   }
   const children = state.nodes.filter(entry => entry.parentId === node.id);
@@ -2435,6 +2446,10 @@ function showLoadedState(shell) {
 }
 
 async function refreshFromStorage() {
+  let editor;
+  while ((editor = document.querySelector(":is(#project-desk, #growth-desk) dialog[open]"))) {
+    await new Promise(resolve => editor.addEventListener("close", resolve, { once: true }));
+  }
   const shell = document.querySelector(".app-shell");
   loading = true;
   shell.inert = true;

@@ -5,8 +5,8 @@ const path = require("path");
 const { randomUUID } = require("crypto");
 const { setTimeout: delay } = require("timers/promises");
 
-const { TEMP_TASK, migrateV1ToV3, migrateV2ToV3, normalizeV3 } = require("./migrate");
-const EMPTY_STATE = { schemaVersion: 3, nodes: [TEMP_TASK], records: [], plans: {} };
+const { TEMP_TASK, migrateV1, migrateV2, migrateV3, normalizeState } = require("./migrate");
+const EMPTY_STATE = { schemaVersion: 4, nodes: [TEMP_TASK], records: [], plans: {}, growth: { nodes: [], edges: [] } };
 
 function getDataDirectory() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) {
@@ -54,7 +54,7 @@ async function replaceDataFile(tempFile, dataFile) {
 }
 
 async function writeState(nextState, onReplace, preserve = false) {
-  const normalized = preserve ? nextState : normalizeV3(nextState);
+  const normalized = preserve ? nextState : normalizeState(nextState);
   const dataFile = getDataFile();
   const tempFile = `${dataFile}.${randomUUID()}.tmp`;
   let pending;
@@ -95,15 +95,16 @@ async function readState() {
   const parsed = JSON.parse(content.toString("utf8").replace(/^\uFEFF/, ""));
   if (parsed?.schemaVersion === 1 || (parsed?.schemaVersion === undefined &&
       ["workTypes", "workItems", "records"].every((key) => Array.isArray(parsed?.[key])))) {
-    const upgraded = migrateV1ToV3(parsed);
+    const upgraded = migrateV1(parsed);
     return {
       migration: 1,
       content, upgraded,
     };
   }
-  if (parsed?.schemaVersion === 2) return { migration: 2, content, upgraded: migrateV2ToV3(parsed) };
+  if (parsed?.schemaVersion === 2) return { migration: 2, content, upgraded: migrateV2(parsed) };
+  if (parsed?.schemaVersion === 3) return { migration: 3, content, upgraded: migrateV3(parsed) };
   const invalidBookings = [];
-  const normalized = normalizeV3(parsed, invalidBookings);
+  const normalized = normalizeState(parsed, invalidBookings);
   return invalidBookings.length ? { ...normalized, invalidBookings } : normalized;
 }
 
@@ -399,12 +400,12 @@ ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
     if (!(await fs.readFile(getDataFile())).equals(loaded.content)) {
       throw new Error("备份后原文件已变化，请重新读取后确认");
     }
-  }, loaded.migration === 2);
+  }, loaded.migration === 2 || loaded.migration === 3);
   approvedSource = undefined;
   fullStateReady = true;
   miniWindow?.webContents.send("window:refresh");
   const invalidBookings = [];
-  const normalized = normalizeV3(loaded.upgraded, invalidBookings);
+  const normalized = normalizeState(loaded.upgraded, invalidBookings);
   return invalidBookings.length ? { ...normalized, invalidBookings } : normalized;
 }));
 ipcMain.handle("state:cancel-migration", (event) => {

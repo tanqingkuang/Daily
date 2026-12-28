@@ -4,7 +4,7 @@
 
 在应用菜单「帮助 → 用户手册」中离线阅读，也可以直接查看[用户手册：从随手记一笔到整理周报](docs/用户手册.md)。
 
-当前版本：`V1.2.3`，数据格式：`v3`。
+当前版本：`V1.2.3`，数据格式：`v3`（开发中的版本为 `v4`）。
 
 **多台电脑共用数据时，先更新所有电脑上的应用。** 首次打开旧数据会提示升级，确认后自动备份。V1.1.9 及更早版本无法打开升级后的文件。
 
@@ -165,13 +165,13 @@ dist/每日工作记录.exe
 
 ## 数据格式
 
-`daily-data.json` 使用 `schemaVersion: 3`。方向是根节点，项目的 `parentId` 指向方向或上级项目，工作项的 `parentId` 指向项目或为 `null`（未整理）。同一父节点下按 `order` 排序。时间片通过 `taskId` 引用工作项。可选字段 `endNextDay: true` 表示结束时间在次日，分摊后的工时计入开始日期 `date`。
+`daily-data.json` 使用 `schemaVersion: 4`。方向是根节点，项目的 `parentId` 指向方向或上级项目，工作项的 `parentId` 指向项目或为 `null`（未整理）。同一父节点下按 `order` 排序。时间片通过 `taskId` 引用工作项。可选字段 `endNextDay: true` 表示结束时间在次日，分摊后的工时计入开始日期 `date`。
 
 工作项的 `taskType` 可为 `todo`（普通工作项默认值）、`schedule` 或 `standing`。仅待办项可选填 `priority` 和 `deadline`。日程保存首次预约 `originalBooking` 和当前预约 `booking`，以 `bookingId` 关联实际时间片。取消预约会归档日程，取消完成不会删除实际时间片。合并时转入的时间片改用目标类型，并解除原预约关联。已完成的工作项以 `completedAt` 记录本次完成时间，取消完成时清除此字段。
 
 ```json
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "nodes": [
     {
       "id": "task-temp", "kind": "task", "parentId": null, "name": "临时工作",
@@ -184,17 +184,33 @@ dist/每日工作记录.exe
       "taskId": "task-temp", "content": "整理资料", "note": ""
     }
   ],
-  "plans": {}
+  "plans": {},
+  "growth": { "nodes": [], "edges": [] }
 }
 ```
 
 节点可带 `archived`，项目可带 `description`，工作项可带 `done`。「临时工作」是「未整理 / 零碎工作」的兼容存储名，项目下的系统零碎工作以 `systemRole: "misc"` 标记。`plans` 按本地日期保存今日规划，例如 `{ "2026-12-17": ["task-123"] }`。每个日期对应按规划顺序排列的工作项 ID，空数组表示当天已有规划记录。未整理下的零碎工作由界面自动列在首位。
 
+### 成长节点与项目复盘
+
+所有结果和问题集中保存在 `growth.nodes`，每个节点只存一份：
+
+```json
+{ "id": "g1", "type": "问题", "title": "低温下读数为什么会飘？", "body": "", "tags": ["标定"],
+  "projectId": "project-1", "formed": "2026Q4", "solved": false }
+```
+
+- `projectId` 是来源项目，`null` 表示不属于任何项目。`formed` 是形成时间，可为年份、季度或空。`solved` 只用于问题。
+- `growth.edges` 保存节点之间的关系：`{ "type": "演进", "from": "g1", "to": "g2", "why": "" }`，类型为演进（旧 → 新）、组成（部分 → 整体）、对照或相关（后两种无方向）。有组成关系指向的结果就是综合结果。
+- 一个结果可属于多个综合结果，主要归属默认是最早加入的那个，改过后记在节点的 `mainId`。
+- 项目节点的 `review` 保存 `aim`（初衷）、`gain`（得失）、`done` 和 `marks`。`marks` 每条为 `["record:时间片ID", ["g1", "g2"]]`，工作项用 `task:` 前缀。空数组表示已忽略，没有对应条目表示未处理。
+
 ### 旧数据升级
 
-桌面应用首次打开 v1 或 v2 数据时会征求确认。取消会退出应用，原文件保持原样。确认后先在同目录逐字节备份原文件，再写入 v3。若确认或备份期间原文件发生变化，应用会停止升级。
+桌面应用首次打开 v1、v2 或 v3 数据时会征求确认。取消会退出应用，原文件保持原样。确认后先在同目录逐字节备份原文件，再写入 v4。升级后旧版应用无法打开，请先更新所有使用同一份数据的电脑。若确认或备份期间原文件发生变化，应用会停止升级。
 
 - v1：备份为 `daily-data.v1-backup-YYYYMMDD-HHmmss.json`。每个旧项目获得一个「零碎工作」工作项，找不到原项目的时间片归入「未整理 / 零碎工作」。
 - v2：备份为 `daily-data.v2-backup-YYYYMMDD-HHmmss.json`。更新数据版本并补充可识别的系统零碎工作标记，保留原工作项和时间片。
+- v3：备份为 `daily-data.v3-backup-YYYYMMDD-HHmmss.json`。各项目复盘里的结果和问题移到 `growth.nodes`，标签按顿号和逗号拆开，问题先算未解决，关联与忽略保持不变。不同项目中编号相同的节点会改用新编号。
 
 精简置顶模式的窗口状态仍保存在本机的 `window-state.json`。

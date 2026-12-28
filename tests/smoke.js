@@ -138,7 +138,7 @@ async function main() {
     assert.deepStrictEqual(allocations, [[180, 30, 52.5, 37.5, 60], [90, 30, 60], [30, 10, 10, 10]]);
     const createdAt = TEMP_TASK.createdAt;
     const fixture = {
-      schemaVersion: 3, plans: { [today]: [] },
+      schemaVersion: 4, growth: { nodes: [], edges: [] }, plans: { [today]: [] },
       nodes: [
         TEMP_TASK,
         { id: "dev", kind: "direction", name: "开发实现", parentId: null, order: 2, createdAt },
@@ -778,7 +778,7 @@ async function main() {
       ({ id, kind: "task", name: id, parentId, order, createdAt, ...fields });
     const readPlanData = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));
     fs.writeFileSync(testDataFile, JSON.stringify({
-      schemaVersion: 3, records: [], plans: { "2000-01-01": ["carry"] },
+      schemaVersion: 4, growth: { nodes: [], edges: [] }, records: [], plans: { "2000-01-01": ["carry"] },
       nodes: [
         TEMP_TASK,
         { id: "dir", kind: "direction", name: "方向", parentId: null, order: 0, createdAt },
@@ -805,7 +805,7 @@ async function main() {
     assert.deepStrictEqual(readPlanData().plans[planDate], ["carry"]);
     assert.equal(readPlanData().nodes.find(n => n.id === "unsorted-legacy").name, "未分类");
     await page.reload();
-    await page.waitForFunction(() => !loading);
+    await page.waitForFunction(() => typeof loading !== "undefined" && !loading);
     assert.strictEqual(await reminder.isVisible(), false);
 
     await switchView(page, "plan");
@@ -1298,7 +1298,7 @@ async function main() {
   for (const [autostart, accept] of [[true, true], [true, false], [false, true]]) {
     fs.writeFileSync(windowStateFile, savedWindowState);
     fs.writeFileSync(testDataFile, JSON.stringify({
-      schemaVersion: 3, records: [], plans: { "2000-01-01": ["carry"] },
+      schemaVersion: 4, growth: { nodes: [], edges: [] }, records: [], plans: { "2000-01-01": ["carry"] },
       nodes: [TEMP_TASK, { ...TEMP_TASK, id: "carry", name: "待继承", fixed: false }],
     }));
     const instance = await electron.launch({
@@ -1311,7 +1311,7 @@ async function main() {
       };
       const full = await windowFor(false);
       const reminder = full.locator("#message-dialog");
-      await full.waitForFunction(() => !loading);
+      await full.waitForFunction(() => typeof loading !== "undefined" && !loading);
       if (autostart) {
         assert(await reminder.isHidden());
       } else {
@@ -1319,7 +1319,7 @@ async function main() {
         await instance.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
       }
       const mini = await windowFor(true);
-      await mini.waitForFunction(() => !loading);
+      await mini.waitForFunction(() => typeof loading !== "undefined" && !loading);
       await mini.evaluate(() => { clockTime = () => "01:30"; });
       await mini.locator("#mini-ball").click();
       const quick = mini.locator("#mini-quick-record");
@@ -1363,7 +1363,7 @@ async function main() {
       const window = await instance.firstWindow();
       const dialog = window.locator("#message-dialog");
       await dialog.waitFor({ state: "visible" });
-      assert((await dialog.textContent()).includes("支持多级项目"));
+      assert((await dialog.textContent()).includes("支持成长复盘"));
       assert.deepStrictEqual(fs.readFileSync(testDataFile), oldData);
       if (confirm) {
         await dialog.locator('[value="ok"]').click();
@@ -1371,7 +1371,7 @@ async function main() {
         assert.strictEqual(backups().length, 1);
         assert.deepStrictEqual(fs.readFileSync(path.join(portableDataDir, backups()[0])), oldData);
         const migrated = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
-        assert.strictEqual(migrated.schemaVersion, 3);
+        assert.strictEqual(migrated.schemaVersion, 4);
         assert.strictEqual(migrated.records.length, 1);
       } else {
         await dialog.locator('[value="cancel"]').click();
@@ -1386,22 +1386,41 @@ async function main() {
       if (!exited) await instance.close();
     }
   }
-  const v2 = { ...JSON.parse(fs.readFileSync(testDataFile, "utf8")), schemaVersion: 2 };
-  const oldV2 = Buffer.from(JSON.stringify(v2, null, 2) + "\r\n");
-  fs.writeFileSync(testDataFile, oldV2);
-  const upgrade = await electron.launch(launchOptions);
-  try {
-    const window = await upgrade.firstWindow();
-    const dialog = window.locator("#message-dialog");
-    await dialog.getByText(/daily-data\.v2-backup/).waitFor();
-    assert.deepStrictEqual(fs.readFileSync(testDataFile), oldV2);
-    await dialog.locator('[value="ok"]').click();
-    await window.waitForSelector(".app-shell:not([inert])");
-    const backup = fs.readdirSync(portableDataDir).find(name => /^daily-data\.v2-backup-/.test(name));
-    assert.deepStrictEqual(fs.readFileSync(path.join(portableDataDir, backup)), oldV2);
-    assert.deepStrictEqual(JSON.parse(fs.readFileSync(testDataFile, "utf8")), { ...v2, schemaVersion: 3 });
-  } finally {
-    await upgrade.close();
+  const { growth: _growth, ...saved } = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
+  const reviewed = saved.nodes.map(node => node.kind !== "project" ? node : { ...node, review: {
+    aim: "初衷", gain: "", done: false, marks: [["record:legacy-record", "g"]],
+    nodes: [{ id: "g", type: "问题", title: "升级前的问题", body: "", tags: "甲、乙" }],
+  } });
+  for (const version of [2, 3]) {
+    const old = { ...saved, schemaVersion: version, nodes: version === 3 ? reviewed : saved.nodes };
+    const oldFile = Buffer.from(JSON.stringify(old, null, 2) + "\r\n");
+    fs.writeFileSync(testDataFile, oldFile);
+    const upgrade = await electron.launch(launchOptions);
+    try {
+      const window = await upgrade.firstWindow();
+      const dialog = window.locator("#message-dialog");
+      await dialog.getByText(new RegExp(`daily-data\\.v${version}-backup`)).waitFor();
+      assert.deepStrictEqual(fs.readFileSync(testDataFile), oldFile);
+      await dialog.locator('[value="ok"]').click();
+      await window.waitForSelector(".app-shell:not([inert])");
+      const backup = fs.readdirSync(portableDataDir).find(name => name.startsWith(`daily-data.v${version}-backup-`));
+      assert.deepStrictEqual(fs.readFileSync(path.join(portableDataDir, backup)), oldFile);
+      const upgraded = JSON.parse(fs.readFileSync(testDataFile, "utf8"));
+      assert.strictEqual(upgraded.schemaVersion, 4);
+      assert.deepStrictEqual(upgraded.records, saved.records);
+      if (version === 2) assert.deepStrictEqual(upgraded.nodes, saved.nodes);
+      else {
+        const project = upgraded.nodes.find(node => node.kind === "project");
+        assert.deepStrictEqual(project.review, { aim: "初衷", gain: "", done: false, marks: [["record:legacy-record", ["g"]]] });
+        assert.deepStrictEqual(upgraded.growth.nodes, [{ id: "g", type: "问题", title: "升级前的问题", body: "",
+          tags: ["甲", "乙"], projectId: project.id, formed: "", solved: false }]);
+        await window.click('[data-view="review"]');
+        await window.click("#review-growth");
+        await window.locator("#growth-desk article").getByText("升级前的问题").waitFor();
+      }
+    } finally {
+      await upgrade.close();
+    }
   }
 
 }
