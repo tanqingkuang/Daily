@@ -159,7 +159,7 @@ const DailyGrowth = (() => {
     return result;
   }
 
-  function create(root, { escape: esc, save, refresh, blocked = () => "", notify }) {
+  function create(root, { escape: esc, save, refresh, blocked = () => "", stale = () => false, notify }) {
     const find = selector => root.querySelector(selector);
     const unassigned = "不属于任何项目";
     const labels = { result: "结果", summary: "综合结果", open: "未解决的问题", solved: "已解决的问题" };
@@ -176,7 +176,7 @@ const DailyGrowth = (() => {
       <option value="summary">综合结果</option><option value="question">问题</option><option value="open">未解决</option><option value="solved">已解决</option></select>
       <button class="primary-button growth-new">新建成长节点</button></div>
       <div class="row growth-legend">${Object.entries(labels).map(([key, label]) =>
-        `<small><i class="${key}"></i>${label}</small>`).join("")}<span class="row growth-line-legend" hidden>${GrowthGraph.legend}</span><small role="status"></small></div><div class="growth-columns"><div class="growth-graph" hidden></div><div class="growth-grid"></div><aside aria-label="节点详情"></aside></div>`;
+        `<small><i class="${key}"></i>${label}</small>`).join("")}<span class="row growth-line-legend" hidden>${GrowthGraph.legend}</span><small role="status"></small></div><div class="growth-columns"><div class="growth-graph" hidden></div><div class="growth-grid"></div><aside aria-label="节点详情" tabindex="-1"></aside></div>`;
     const dialog = find("dialog");
     const search = find("input");
     const [tag, status] = root.querySelectorAll("select");
@@ -188,7 +188,8 @@ const DailyGrowth = (() => {
     });
 
     function render(next, work) {
-      state = next;
+      // 换一个 growth 对象让图谱重画，项目改名等变化才会显示。
+      state = { ...next, growth: { ...next.growth } };
       summaries = new Set(state.growth.edges.filter(edge => edge.type === "组成").map(edge => edge.to));
       nodes = state.growth.nodes;
       if (!nodes.some(node => node.id === selectedId)) selectedId = null;
@@ -212,7 +213,17 @@ const DailyGrowth = (() => {
       draw();
     }
 
+    // 重画会换掉按钮，记下焦点所在的那个，重画后找回；它已不在时落到详情栏。
+    const focusKey = el => JSON.stringify([el.closest("[data-id]")?.dataset.id, el.className, { ...el.dataset }]);
     function draw() {
+      const active = document.activeElement;
+      const area = active?.closest("#growth-desk :is(aside, .growth-grid)");
+      const key = area && focusKey(active);
+      redraw();
+      if (area) ([...area.querySelectorAll("button")].find(el => focusKey(el) === key) ?? find("aside")).focus({ preventScroll: true });
+    }
+
+    function redraw() {
       const shown = filter(nodes, { query: search.value, tag: tag.value, status: status.value, projectName, summaries });
       find("[role=status]").textContent = shown.length === nodes.length ? `共 ${nodes.length} 个` : `${shown.length} / ${nodes.length}`;
       graphMode = (displayMode ?? (state.growth.edges.length ? "graph" : "list")) === "graph";
@@ -243,15 +254,13 @@ const DailyGrowth = (() => {
     const nodeButton = node => `<button class="plain link" data-select="${esc(node.id)}">${esc(node.title)}</button>`;
 
     function select(id) {
-      const focusedCard = document.activeElement?.closest(".growth-title");
       selectedId = id;
       if (!graphMode && id && !filter(nodes, { query: search.value, tag: tag.value, status: status.value, projectName, summaries }).some(node => node.id === id)) {
         search.value = tag.value = status.value = "";
       }
       draw();
       if (graphMode) return;
-      const card = [...root.querySelectorAll("article")].find(card => card.dataset.id === (id ?? focusedCard?.closest("article").dataset.id));
-      if (focusedCard) card?.querySelector(".growth-title").focus({ preventScroll: true });
+      const card = [...root.querySelectorAll("article")].find(card => card.dataset.id === id);
       if (id) card?.scrollIntoView({ block: "nearest" });
     }
 
@@ -328,6 +337,11 @@ const DailyGrowth = (() => {
           alert.textContent = result.error;
           return;
         }
+        // 小球可能刚建了工作项，合并和删除会带上整份工作项，等刷新后再做。
+        if (result.changes.nodes && stale()) {
+          dialog.close();
+          return notify("工作记录刚有更新，请重新操作。");
+        }
         const button = form.querySelector(".primary-button");
         button.disabled = true;
         try {
@@ -395,7 +409,9 @@ const DailyGrowth = (() => {
           if (!why && !edge) next.why = state.growth.edges.find(old => same(old, next))?.why ?? "";
           return next;
         });
-        const base = edge && !same(edge, additions[0]) ? unlink(state.growth, edge).growth : state.growth;
+        const moved = edge && !same(edge, additions[0]);
+        if (moved && state.growth.edges.some(old => same(old, additions[0]))) return { error: "已有这种关系，请直接修改那一条" };
+        const base = moved ? unlink(state.growth, edge).growth : state.growth;
         const result = link(base, additions);
         return result.error ? result : { changes: result };
       });

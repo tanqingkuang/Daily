@@ -921,7 +921,8 @@ const projectDesk = ProjectDesk.create(document.getElementById("project-desk"), 
 const growthDesk = DailyGrowth.create(document.getElementById("growth-desk"), {
   escape: escapeHtml,
   save: saveChanges,
-  blocked: () => projectDesk.hasDrafts() ? "项目复盘有未保存的修改，请先保存。" : "",
+  stale: () => refreshWaiting,
+  blocked: () => state.nodes.some(node => projectDesk.hasDraft(node.id)) ? "项目复盘有未保存的修改，请先保存或放弃。" : "",
   notify: showMessage,
   refresh: renderReview,
 });
@@ -2023,6 +2024,10 @@ async function deleteTreeNode(node) {
     await showMessage("此项目已有复盘内容或成长节点，请归档保留。");
     return;
   }
+  if (projectDesk.hasDraft(node.id)) {
+    await showMessage("此项目的复盘有未保存的修改，请先到项目复盘保存或放弃。");
+    return;
+  }
   const children = state.nodes.filter(entry => entry.parentId === node.id);
   const ids = new Set([node.id, ...children.map(child => child.id)]);
   if (children.some(child => !work.isMiscTask(child)) ||
@@ -2445,11 +2450,14 @@ function showLoadedState(shell) {
   storageNotice();
 }
 
+let refreshWaiting = false;
 async function refreshFromStorage() {
   let editor;
   while ((editor = document.querySelector(":is(#project-desk, #growth-desk) dialog[open]"))) {
+    refreshWaiting = true;
     await new Promise(resolve => editor.addEventListener("close", resolve, { once: true }));
   }
+  refreshWaiting = false;
   const shell = document.querySelector(".app-shell");
   loading = true;
   shell.inert = true;

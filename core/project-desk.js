@@ -70,6 +70,8 @@ const ProjectDesk = (() => {
     const phase = p => p.node.review?.done ? "已复盘" : p.node.review ? "复盘中" : "未复盘";
 
     const editedNodes = () => [...draft.edits.values()].map(edit => edit.node);
+    const isSummaryQuestion = node => node.type === "问题" &&
+      growthEdges.some(edge => edge.type === "组成" && edge.to === node.id);
     function visibleNodes() {
       const referenced = new Set([...current.marks.values()].flat());
       return DailyGrowth.merge(growth, editedNodes()).filter(node =>
@@ -88,7 +90,15 @@ const ProjectDesk = (() => {
       projects = collect(state, work);
       for (const p of projects) {
         const saved = drafts.get(p.node.id);
-        if (saved) p.marks = saved.marks;
+        if (!saved) continue;
+        p.marks = saved.marks;
+        // 关联的节点可能已在别处删除；一个都不剩时回到未处理。
+        const exists = new Set([...growth.map(node => node.id), ...saved.edits.keys()]);
+        for (const [key, ids] of p.marks) {
+          const kept = ids.filter(id => exists.has(id));
+          if (kept.length) p.marks.set(key, kept);
+          else if (ids.length) p.marks.delete(key);
+        }
       }
       const active = projects.filter(p => !p.node.review?.done);
       const id = current?.node.id ?? localStorage.getItem(lastKey);
@@ -122,11 +132,16 @@ const ProjectDesk = (() => {
     function dirty() {
       drafts.set(current.node.id,draft);
       find(".message").textContent = "未保存";
+      find('[data-do="discard"]').hidden = false;
     }
 
     async function persist(done = false) {
       if (busy) return;
       const p = current;
+      if (editedNodes().some(isSummaryQuestion)) {
+        find(".message").textContent = DailyGrowth.summaryError;
+        return;
+      }
       // Discard stale decisions only on explicit save, including for moved records.
       const marks = new Map();
       for (const task of p.tasks) {
@@ -205,7 +220,7 @@ const ProjectDesk = (() => {
         event.preventDefault();
         const node = DailyGrowth.read(event.target, n ?? { projectId: current.node.id });
         if (!node) return event.target.elements.title.focus();
-        if (node.type === "问题" && growthEdges.some(edge => edge.type === "组成" && edge.to === node.id)) {
+        if (isSummaryQuestion(node)) {
           event.target.querySelector("[role=alert]").textContent = DailyGrowth.summaryError;
           return;
         }
@@ -228,6 +243,7 @@ const ProjectDesk = (() => {
       <div class="tools">
         <button class="secondary-button project" data-do="choose">${esc(current.title)} ▾</button>
         <small>${phase(current)}</small><small class="grow message" role="status">${drafts.has(current.node.id) ? "未保存" : ""}</small>
+        <button class="plain link" data-do="discard" ${drafts.has(current.node.id) ? "" : "hidden"}>放弃修改</button>
         <button class="primary-button" data-do="save">保存</button><button class="secondary-button" data-do="finish">完成复盘</button>
       </div>
       <div class="row stats" title="含子项目，重叠工时按时间片分摊"><span>总投入 <b>${duration(current.minutes)}</b></span>${meters(current)}</div>
@@ -381,6 +397,12 @@ const ProjectDesk = (() => {
       switch (button.dataset.do) {
         case "save": return persist();
         case "finish": return persist(true);
+        case "discard": {
+          const p = current;
+          if (!await confirm("放弃这个项目未保存的修改？") || p !== current) return;
+          drafts.delete(p.node.id);
+          return refresh();
+        }
         case "choose": return choose();
         case "history": return choose(true);
         case "close": return find("dialog").close();
@@ -416,7 +438,7 @@ const ProjectDesk = (() => {
         }
       }
     };
-    return { render, hasDrafts: () => drafts.size > 0 };
+    return { render, hasDraft: id => drafts.has(id) };
   }
   return { create, collect, progress };
 })();
