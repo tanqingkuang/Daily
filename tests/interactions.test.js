@@ -891,4 +891,9 @@ test("新增今天的时间片点进表单时结束时间改为现在，手改�
   await block.click();
   await fields.locator('[name="content"]').click();
   assert.equal(await page.inputValue(end), "10:00");
+  // 键盘进入结束时间时自动填入的时间保持全选，直接输入即替换。
+  await page.evaluate(() => { resetEntryForm("00:00"); });
+  await page.focus(end);
+  await page.keyboard.type("23:58");
+  assert.equal(await page.inputValue(end), "23:58");
 });

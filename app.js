@@ -1496,6 +1496,7 @@ function bindEntryForm() {
       !(normalizeTime(form.elements.start.value) < now) || end.value === now) return;
     end.value = now;
     entryBaseline.end = now;
+    if (event.target === end) end.select();
   };
   form.elements.end.addEventListener("input", () => { entryAutoEnd = false; });
   form.addEventListener("pointerdown", autoEnd);
