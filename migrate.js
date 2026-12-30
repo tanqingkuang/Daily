@@ -184,7 +184,8 @@ function migrateV1(v1) {
   for (const item of v1.workItems) {
     const parentId = direction(item.defaultType || "未指定方向");
     const projectId = add("project", parentId, item.name, {
-      description: item.description, archived: item.archived,
+      ...(item.description !== undefined ? {description:item.description} : {}),
+      ...(item.archived !== undefined ? {archived:item.archived} : {}),
     });
     tasks.set(item.id, add("task", projectId, MISC_TASK_NAME, { taskType: "standing" }));
   }

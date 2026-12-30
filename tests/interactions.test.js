@@ -339,6 +339,137 @@ test("检视回归 P2-03：隐藏草稿不锁死空项目，取消后仍可选�
   await page.waitForFunction(()=>!state.nodes.some(n=>n.id==="p"));
 });
 
+async function isolatedDesktop(t,auto=false) {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"daily-audit-"));
+  fs.mkdirSync(path.join(root,"Data"));
+  if (auto) fs.writeFileSync(path.join(root,"Data","config.json"),JSON.stringify({startup:"full"}));
+  else fs.writeFileSync(path.join(root,"daily-data.json"),JSON.stringify(data));
+  const instance=await _electron.launch({args:["--user-data-dir="+path.join(root,"profile"),".",...(auto?["--autostart"]:[])],
+    env:{...process.env,DATA_FILE:"",PORTABLE_EXECUTABLE_DIR:root,WINDOW_STATE_FILE:path.join(root,"device.json")}});
+  t.after(async()=>{await instance.close();fs.rmSync(root,{recursive:true,force:true});});
+  const win=await instance.firstWindow();
+  win.setDefaultTimeout(4000);
+  if (!auto) await win.waitForSelector("#message-dialog[open]");
+  return {instance,root,win};
+}
+
+test("升级检视：共享 full 偏好优先于开机小球",async t=>{
+  const {win}=await isolatedDesktop(t,true);
+  assert.ok(!win.url().includes("mode=mini"));
+  await win.waitForSelector(".app-shell:not([inert])");
+});
+
+test("升级检视：配置创建失败不能把已提交的迁移报为失败",async t=>{
+  const {win,instance,root}=await isolatedDesktop(t);
+  await instance.evaluate(()=>{
+    const fs=process.getBuiltinModule("fs/promises"),write=fs.writeFile;
+    fs.writeFile=async(file,...args)=>{
+      if (String(file).endsWith("config.json")) throw Object.assign(Error("denied"),{code:"EACCES"});
+      return write(file,...args);
+    };
+  });
+  await win.click("#message-dialog [value=ok]");
+  await win.waitForSelector(".app-shell:not([inert]), #retry-load:visible");
+  assert.ok(fs.existsSync(path.join(root,"Data","manifest.json")));
+  assert.ok(await win.locator(".app-shell:not([inert])").isVisible());
+});
+
+test("升级检视：撤销补录或跨日重做不能删除历史记录",async t=>{
+  const {win,instance}=await isolatedDesktop(t);
+  await win.click("#message-dialog [value=ok]");
+  await win.waitForSelector(".app-shell:not([inert])");
+  const save=records=>win.evaluate(records=>dailyWorkStorage.saveState({records}),records);
+  const move=d=>win.evaluate(d=>dailyWorkStorage.move(d),d);
+  await save([...data.records,{...data.records[0],id:"past",date:shiftDate(today,-1)}]);
+  await assert.rejects(move("undo"),/历史时间片/);
+  await save([{...data.records[0],id:"past",date:shiftDate(today,-1)}]);
+  await move("undo");
+  await instance.evaluate(()=>{
+    const Original=Date;
+    global.Date=class extends Original { constructor(...args){super(...args);if(!args.length)this.setDate(this.getDate()+1);} };
+  });
+  await assert.rejects(move("redo"),/历史时间片/);
+});
+
+test("桌面分片：确认后备份旧文件、分离复盘和配置、重启及跨季撤销",async t=>{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),"daily-portable-"));
+  const legacy = path.join(root,"daily-data.json");
+  const fixture = structuredClone(data);
+  fixture.nodes.find(n=>n.id==="p").review={aim:"保留初衷",gain:"",done:false,marks:[]};
+  fixture.records[0].date="2025-03-31";
+  const source = JSON.stringify(fixture);
+  fs.writeFileSync(legacy,source);
+  const launch = () => _electron.launch({args:["--user-data-dir="+path.join(root,"profile"),"."],
+    env:{...process.env,DATA_FILE:"",PORTABLE_EXECUTABLE_DIR:root,WINDOW_STATE_FILE:path.join(root,"local","device-config.json")}});
+  const json = name=>JSON.parse(fs.readFileSync(path.join(root,"Data",name)));
+  let instance = await launch();
+  t.after(async()=>{await instance.close();fs.rmSync(root,{recursive:true,force:true});});
+  let win = await instance.firstWindow();
+  win.setDefaultTimeout(3000);
+  await win.locator("#message-dialog").getByText(/Data/).waitFor();
+  assert.equal(fs.readFileSync(legacy,"utf8"),source);
+  assert.ok(!fs.existsSync(path.join(root,"Data","manifest.json")));
+  await win.click("#message-dialog [value=ok]");
+  await win.waitForSelector(".app-shell:not([inert])");
+  const backups = path.join(root,"Data","Backups","migration");
+  assert.equal(fs.readFileSync(path.join(backups,fs.readdirSync(backups)[0]),"utf8"),source);
+  assert.ok(json("work-tree.json").nodes.every(n=>!n.review));
+  assert.equal(json("review.json").projects[0][1].aim,"保留初衷");
+  assert.equal(json("Records/2025-Q1.json").records[0].id,"r");
+  assert.equal(json("config.json").planSort,"priority");
+  await win.click('[data-view="timeline"]');
+  await win.click("#timeline-tree-toggle");
+  await win.click('[data-view="plan"]');
+  await win.click('[data-plan-sort="deadline"]');
+  await win.evaluate(()=>window.dailyWorkStorage.loadState());
+  assert.deepEqual(json("config.json"),{planSort:"deadline",startup:"last"});
+  const device = JSON.parse(fs.readFileSync(path.join(root,"local","device-config.json")));
+  assert.equal(JSON.parse(device.layout["daily-timeline-sidetree"]).open,false);
+  await win.evaluate(records=>window.dailyWorkStorage.saveState({records}),[{...fixture.records[0],date:"2025-04-01"}]);
+  assert.equal(json("Records/2025-Q2.json").records[0].id,"r");
+  await win.evaluate(()=>window.dailyWorkStorage.move("undo"));
+  assert.equal(json("Records/2025-Q1.json").records[0].id,"r");
+  await win.evaluate(()=>window.dailyWorkStorage.move("redo"));
+  assert.equal(json("Records/2025-Q2.json").records[0].id,"r");
+  await win.evaluate(()=>window.dailyWorkStorage.move("undo"));
+  await assert.rejects(win.evaluate(()=>window.dailyWorkStorage.saveState({records:[]})));
+  await instance.close();
+  instance = await launch();
+  win = await instance.firstWindow();
+  await win.waitForSelector(".app-shell:not([inert])",{timeout:4000});
+  assert.equal(await win.evaluate(()=>state.records[0].date),"2025-03-31");
+  assert.equal(await win.evaluate(()=>state.nodes.find(n=>n.id==="p").review.aim),"保留初衷");
+  assert.equal(fs.readFileSync(legacy,"utf8"),source);
+  await instance.close();
+  fs.renameSync(path.join(root,"Data"),path.join(root,"waiting"));
+  instance = await launch();
+  win = await instance.firstWindow();
+  await win.waitForSelector("#retry-load",{timeout:3000});
+  assert.equal(fs.existsSync(path.join(root,"Data")),false);
+  assert.equal(await win.locator("#message-dialog").isVisible(),false);
+});
+
+test("编辑时间片跨过午夜后保留草稿并禁用删除",async()=>{
+  await page.locator('[data-action="edit-record"]').first().click();
+  const content=page.locator('#entry-form [name=content]');
+  await content.fill("未保存的说明");
+  assert.ok(await page.locator("#entry-delete").isEnabled());
+  await focusTomorrow();
+  assert.equal(await content.inputValue(),"未保存的说明");
+  assert.ok(await page.locator("#entry-delete").isDisabled());
+});
+
+test("历史时间片允许编辑但不允许删除", async () => {
+  const date = shiftDate(today,-1);
+  await page.evaluate(records=>window.dailyWorkStorage.saveState({records}),[{...data.records[0],date}]);
+  await page.reload();
+  await page.click('[data-view="timeline"]');
+  await page.click('[data-step="-1"]');
+  await page.locator('[data-action="edit-record"]').first().click();
+  assert.ok(await page.locator("#entry-delete").isDisabled());
+  assert.ok(await page.locator('#entry-form [name=content]').isEditable());
+});
+
 test("项目复盘：最后一条时间片移走后隐藏项目，撤销可找回草稿", async () => {
   await seedSlices(["alpha"]);
   const desk = await openDesk();

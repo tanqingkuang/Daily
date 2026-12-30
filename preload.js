@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("dailyWorkStorage", {
 });
 
 contextBridge.exposeInMainWorld("dailyWorkWindow", {
+  settings: defaults => ipcRenderer.invoke("settings:load",defaults),
+  saveSetting: (key,value) => ipcRenderer.invoke("settings:save",key,value),
   getVersion: () => ipcRenderer.invoke("window:version"),
   mode: (mode, recordId) => ipcRenderer.invoke("window:mode", mode, recordId),
   expand: (open) => ipcRenderer.invoke("window:expand", open),

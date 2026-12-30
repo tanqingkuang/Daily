@@ -21,7 +21,7 @@ function createStore({ read, write, history }) {
         throw Object.assign(Error("external"), { latest });
       }
       notify?.();
-    });
+    },current);
   }
 
   async function save(base, changes, label, notify) {

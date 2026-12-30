@@ -9,6 +9,24 @@ const { setTimeout: delay } = require("timers/promises");
 
 const { TEMP_TASK, migrateV1, migrateV2, migrateV3, normalizeState } = require("./migrate");
 const EMPTY_STATE = { schemaVersion: 4, nodes: [TEMP_TASK], records: [], plans: {}, growth: { nodes: [], edges: [] } };
+const {createPartitions,atomic} = require("./core/partitions");
+const dataRoot = path.join(getDataDirectory(),"Data");
+const partitions = process.env.DATA_FILE ? null : createPartitions(dataRoot,replaceDataFile);
+const preferencesFile = path.join(dataRoot,"config.json");
+const sortOptions = ["priority","deadline","project"];
+let defaultSort = "priority";
+async function ensureConfig() {
+  try {
+    await fs.writeFile(preferencesFile,JSON.stringify({planSort:defaultSort,startup:"last"},null,2)+"\n",{flag:"wx"});
+  } catch (e) {
+    if (e.code!=="EEXIST") console.warn("未能初始化共享配置，沿用本机偏好",e.message);
+  }
+  if (windowState.workspace !== dataRoot) {
+    windowState.workspace = dataRoot;
+    saveWindowState();
+  }
+}
+const {todayString} = require("./core/time");
 
 function getDataDirectory() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) {
@@ -75,7 +93,7 @@ async function writeState(nextState, onReplace, preserve = false) {
   }
 }
 
-async function readState(create = true) {
+async function readLegacy(create = true) {
   const dataFile = getDataFile();
   const read = () => withFileTimeout((signal) => fs.readFile(dataFile, { signal }));
   let content;
@@ -108,6 +126,32 @@ async function readState(create = true) {
   const invalidBookings = [];
   const normalized = normalizeState(parsed, invalidBookings);
   return invalidBookings.length ? { ...normalized, invalidBookings } : normalized;
+}
+
+async function readState(create = true) {
+  if (!partitions) return readLegacy(create);
+  const current = await partitions.read();
+  if (current) {
+    if (create) await ensureConfig();
+    return current;
+  }
+  if (!create || fullStateReady || windowState.workspace===dataRoot)
+    throw Error("未找到已使用的 Data 目录或清单，请检查同步状态");
+  let source;
+  try { source = await fs.readFile(getDataFile()); }
+  catch (e) {
+    if (e.code!=="ENOENT") throw e;
+    await partitions.write(EMPTY_STATE,undefined,undefined,async()=>{
+      try { await fs.access(getDataFile()); }
+      catch (error) { if (error.code==="ENOENT") return; throw error; }
+      throw Error("external");
+    });
+    await ensureConfig();
+    return EMPTY_STATE;
+  }
+  const legacy = await readLegacy(false);
+  if (!(await fs.readFile(getDataFile())).equals(source)) throw Error("external");
+  return legacy.migration ? legacy : {migration:4,content:source,upgraded:JSON.parse(source.toString().replace(/^\uFEFF/,""))};
 }
 
 let fullStateReady = false;
@@ -171,7 +215,9 @@ let dragOffset;
 let windowState;
 
 function windowStateFile() {
-  return process.env.WINDOW_STATE_FILE || path.join(app.getPath("userData"), "window-state.json");
+  const dir = process.platform==="win32" && process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA,"Daily") : app.getPath("userData");
+  return process.env.WINDOW_STATE_FILE || path.join(dir,"device-config.json");
 }
 
 function saveWindowState() {
@@ -192,13 +238,19 @@ function isOnScreen({ x, y, width, height }) {
 function readWindowState() {
   let saved;
   try {
-    saved = JSON.parse(readFileSync(windowStateFile(), "utf8"));
+    try { saved = JSON.parse(readFileSync(windowStateFile(), "utf8")); }
+    catch (error) {
+      if (error.code!=="ENOENT" || process.env.WINDOW_STATE_FILE) throw error;
+      saved = JSON.parse(readFileSync(path.join(app.getPath("userData"),"window-state.json"),"utf8"));
+    }
   } catch {
     // 初次启动或配置损坏时使用默认位置。
   }
   const a = screen.getPrimaryDisplay().workArea;
   const ball = saved?.ball;
   return {
+    layout: saved?.layout ?? {},
+    workspace: saved?.workspace,
     mode: saved?.mode === "ball" ? "ball" : "full",
     full: saved?.full?.width >= 980 && saved.full.height >= 680 && isOnScreen(saved.full)
       ? saved.full : undefined,
@@ -375,7 +427,7 @@ ipcMain.handle("state:load", (event) => enqueueStorage(async () => {
       miniWindow?.webContents.send("window:refresh");
     }
   }
-  if (loaded.migration) return { migration: loaded.migration };
+  if (loaded.migration) return { migration: loaded.migration, split: Boolean(partitions) };
   const current = businessState(loaded);
   windowBases.set(event.sender, current);
   if (history.observe(current)) updateHistoryMenu();
@@ -390,7 +442,9 @@ ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
   const now = new Date();
   const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate(), "-", now.getHours(),
     now.getMinutes(), now.getSeconds()].map((part) => String(part).padStart(part === "-" ? 1 : 2, "0")).join("");
-  const backup = path.join(path.dirname(getDataFile()), `daily-data.v${loaded.migration}-backup-${stamp}.json`);
+  const backupDir = partitions ? path.join(dataRoot,"Backups","migration") : path.dirname(getDataFile());
+  await fs.mkdir(backupDir,{recursive:true});
+  const backup = path.join(backupDir, `daily-data.v${loaded.migration}-backup-${stamp}.json`);
   const handle = await fs.open(backup, "wx");
   try {
     try {
@@ -403,11 +457,17 @@ ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
     await fs.unlink(backup).catch(() => {});
     throw error;
   }
-  await writeState(loaded.upgraded, async () => {
+  const checkSource = async () => {
     if (!(await fs.readFile(getDataFile())).equals(loaded.content)) {
       throw new Error("备份后原文件已变化，请重新读取后确认");
     }
-  }, loaded.migration === 2 || loaded.migration === 3);
+  };
+  if (partitions) {
+    if (!(await fs.readFile(backup)).equals(loaded.content)) throw Error("备份校验失败");
+    await checkSource();
+    await partitions.write(normalizeState(loaded.upgraded),undefined,undefined,checkSource);
+    await ensureConfig();
+  } else await writeState(loaded.upgraded,checkSource,loaded.migration === 2 || loaded.migration === 3);
   approvedSource = undefined;
   fullStateReady = true;
   miniWindow?.webContents.send("window:refresh");
@@ -425,13 +485,20 @@ const { businessState, createStore } = require("./core/state-store");
 const store = createStore({
   history,
   read: () => readState(false),
-  write: (next, check) => writeState(next, check, true),
+  write: partitions ? (next,check,current) => {
+    const ids = new Set(next.records.map(record=>record.id));
+    const today = todayString();
+    if (current.records.some(record=>record.date<today && !ids.has(record.id)))
+      throw Error("历史时间片不能删除");
+    return partitions.write(next,check,current);
+  } : (next, check) => writeState(next, check, true),
 });
 
 ipcMain.handle("state:save", ({ sender }, changes, label) => enqueueStorage(async () => {
   if (!fullStateReady) throw new Error("请先完成数据升级");
   try {
-    const base = await store.save(windowBases.get(sender), changes, label || "更新记录", () => {
+    const previous = windowBases.get(sender);
+    const base = await store.save(previous, changes, label || "更新记录", () => {
       if (!sender.isDestroyed()) sender.send("state:replacing");
     });
     windowBases.set(sender, base);
@@ -451,7 +518,30 @@ ipcMain.handle("history:move", ({ sender }, direction) => enqueueStorage(async (
     updateHistoryMenu();
   }
 }));
-ipcMain.handle("state:data-file", () => getDataFile());
+ipcMain.handle("state:data-file", () => partitions ? dataRoot : getDataFile());
+
+ipcMain.handle("settings:load", async (_, defaults) => {
+  if (!partitions) return null;
+  windowState.layout = {...defaults.layout,...windowState.layout};
+  let config;
+  try { config = JSON.parse(await fs.readFile(preferencesFile,"utf8")); }
+  catch (error) {
+    if (error.code!=="ENOENT") throw error;
+    defaultSort = sortOptions.includes(defaults.planSort) ? defaults.planSort : "priority";
+    config = {planSort:defaultSort};
+  }
+  return {layout:windowState.layout,planSort:config.planSort};
+});
+ipcMain.handle("settings:save", (_,key,value) => enqueueStorage(async()=>{
+  if (!partitions || !fullStateReady) return;
+  if (key==="planSort" && sortOptions.includes(value)) {
+    const config = JSON.parse(await fs.readFile(preferencesFile,"utf8"));
+    await atomic(preferencesFile,JSON.stringify({...config,planSort:value},null,2)+"\n");
+  } else if (["daily-timeline-sidetree","daily-timeline-form-height"].includes(key)) {
+    windowState.layout[key] = value;
+    saveWindowState();
+  }
+}));
 
 let manualWindow;
 function showManual() {
@@ -573,6 +663,14 @@ function createTray() {
 app.whenReady().then(() => {
   if (!primaryInstance) return;
   windowState = readWindowState();
+  let forceFull = false;
+  if (partitions) {
+    try {
+      const {startup} = JSON.parse(readFileSync(preferencesFile,"utf8"));
+      if (["ball","full"].includes(startup)) windowState.mode = startup;
+      forceFull = startup==="full";
+    } catch { /* No shared startup preference yet. */ }
+  }
   const loginOptions = process.platform === "win32" ? {
     path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
     args: ["--autostart"],
@@ -580,7 +678,7 @@ app.whenReady().then(() => {
   const autostart = process.argv.includes("--autostart") ||
     (process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin);
   setApplicationMenu(loginOptions);
-  createWindow(autostart);
+  createWindow(autostart && !forceFull);
   createTray();
 });
 

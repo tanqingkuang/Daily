@@ -18,7 +18,7 @@ function setPersistenceStatus(message, mode = storage.mode) {
   if (!detail) return;
   detail.textContent =
     mode === "desktop"
-      ? "数据文件：daily-data.json"
+      ? (desktopSettings ? "数据目录：Data" : "数据文件：daily-data.json")
       : mode === "server"
         ? "通过本地服务自动保存到 daily-data.json，适合放在百度云盘同步目录。"
         : "当前使用浏览器本地存储；双击启动脚本后可自动写入 daily-data.json。";
@@ -31,7 +31,10 @@ async function loadStateFromStorage() {
     if (isMini && (loaded.waitingForFull || loaded.migration)) return null;
     if (loaded.migration) {
       const version = loaded.migration;
-      if (!(await showMessage(`需要升级数据格式，以支持成长复盘。请先在其他电脑上退出应用并换成新版，旧版将无法打开升级后的数据。升级前会自动备份为 daily-data.v${version}-backup-YYYYMMDD-HHmmss.json。是否继续？`, true))) {
+      const message = loaded.split
+        ? "将原文件备份到 Data/Backups/migration，再拆分工作树、季度时间片和复盘数据。原 daily-data.json 会保留但不再更新。请先退出其他电脑的应用，之后只使用新版并等待同步完成。是否继续？"
+        : `需要升级数据格式，以支持成长复盘。请先在其他电脑上退出应用并换成新版，旧版将无法打开升级后的数据。升级前会自动备份为 daily-data.v${version}-backup-YYYYMMDD-HHmmss.json。是否继续？`;
+      if (!(await showMessage(message, true))) {
         await showMessage("未升级，应用将退出");
         await storage.cancelMigration();
         return null;
@@ -60,6 +63,12 @@ function showMessage(message, needsConfirmation = false, { ok = "确定", cancel
 }
 
 const dailyWindow = window.dailyWorkWindow;
+let desktopSettings;
+function rememberPreference(key,value) {
+  localStorage.setItem(key,value);
+  if (desktopSettings) dailyWindow.saveSetting(key===PLAN_SORT_KEY ? "planSort" : key,value)
+    .catch(()=>storageNotice("配置保存失败，工作数据不受影响。"));
+}
 const isMini = Boolean(dailyWindow && new URLSearchParams(location.search).get("mode") === "mini");
 let loading = true;
 let hasLoaded = false;
@@ -532,7 +541,7 @@ function bindTimelineSplitter() {
     toggle.title = toggle.getAttribute("aria-label");
   }
   function remember() {
-    localStorage.setItem(key, JSON.stringify({ open, width }));
+    rememberPreference(key, JSON.stringify({ open, width }));
     show(open, width);
   }
   show(open, width);
@@ -1256,7 +1265,7 @@ function editRecord(id) {
   document.querySelector("#entry-form").elements.recordId.value = id;
   fillForm(record);
   document.querySelector("#entry-title").textContent = "编辑时间片";
-  document.querySelector("#entry-delete").disabled = false;
+  document.querySelector("#entry-delete").disabled = record.date < todayString();
   switchView("timeline");
   document.querySelector("#timeline-list").querySelectorAll("[data-record-id]").forEach((block) => {
     block.classList.toggle("calendar-editing", block.dataset.recordId === id);
@@ -1265,6 +1274,8 @@ function editRecord(id) {
 
 async function deleteRecord(id) {
   if (!id || saving || loading) return;
+  if (state.records.find(record=>record.id===id)?.date < todayString())
+    return showMessage("历史时间片可编辑，不能删除。");
   if (!(await showMessage("确认删除这个时间片？", true))) return;
   if (!(await saveChanges({ records: state.records.filter((record) => record.id !== id) }, "删除时间片"))) return;
   resetEntryForm();
@@ -1486,7 +1497,7 @@ function bindEntryResize(form) {
     main.style.setProperty("--entry-height", `${resize.height + resize.y - event.clientY}px`);
   };
   splitter.onpointerup = () => {
-    if (resize) localStorage.setItem(key, String(form.getBoundingClientRect().height));
+    if (resize) rememberPreference(key, String(form.getBoundingClientRect().height));
   };
   splitter.onlostpointercapture = () => { resize = null; };
 }
@@ -1744,7 +1755,7 @@ function bindPlan(editTask, changeCompletion, saveNodes) {
   view.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (button?.dataset.planSort && !saving && !loading) {
-      localStorage.setItem(PLAN_SORT_KEY, button.dataset.planSort);
+      rememberPreference(PLAN_SORT_KEY, button.dataset.planSort);
       planGroupOpen.clear();
       renderPlan();
     }
@@ -2539,9 +2550,9 @@ async function moveHistory(direction) {
     } else {
       setPersistenceStatus((direction === "undo" ? "已撤销：" : "已重做：") + result.label);
     }
-  } catch {
+  } catch (error) {
     if (isMini) await expandMini(true);
-    await showMessage("无法撤销或重做，请检查数据文件后重试。");
+    await showMessage(error.message.includes("历史时间片") ? "此操作会删除历史时间片，无法撤销或重做。" : "无法撤销或重做，请检查数据文件后重试。");
   } finally {
     saving = container.inert = false;
   }
@@ -2568,7 +2579,7 @@ function bindHistory() {
   });
 }
 
-function init() {
+async function init() {
   bindHistory();
   const today = todayString();
   document.querySelector("#timeline-date").value = today;
@@ -2577,6 +2588,17 @@ function init() {
     document.querySelector("#mini-ball").hidden = false;
     expandMini = bindMini();
   } else {
+    if (dailyWindow?.settings) {
+      try {
+        const keys = ["daily-timeline-sidetree","daily-timeline-form-height"];
+        desktopSettings = await dailyWindow.settings({planSort:localStorage.getItem(PLAN_SORT_KEY),
+          layout:Object.fromEntries(keys.map(key=>[key,localStorage.getItem(key)]))});
+        if (desktopSettings) {
+          if (desktopSettings.planSort) localStorage.setItem(PLAN_SORT_KEY,desktopSettings.planSort);
+          for (const key of keys) if (desktopSettings.layout[key]) localStorage.setItem(key,desktopSettings.layout[key]);
+        }
+      } catch { console.warn("无法读取个人设置，沿用本机偏好"); }
+    }
     dailyWindow?.getVersion().then(version => {
       document.querySelector(".version-badge").textContent = "V" + version;
     });
@@ -2589,6 +2611,9 @@ function init() {
       // Rebuilding the view invalidates open editors and pending confirmations.
       if (document.querySelector("dialog[open]")) return;
       planDay = todayString();
+      const editing = document.querySelector("#entry-form").elements.recordId.value;
+      const record = editing && state.records.find(row => row.id === editing);
+      if (record) document.querySelector("#entry-delete").disabled = record.date < planDay;
       refreshUi();
     }
     window.addEventListener("focus", refreshDay);

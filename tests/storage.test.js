@@ -2,6 +2,105 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { create, seedState } = require("../core/storage");
 
+async function partitionFixture(t) {
+  const fs = require("node:fs/promises");
+  const dir = await fs.mkdtemp(require("path").join(require("os").tmpdir(),"daily-split-"));
+  t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  const {createPartitions} = require("../core/partitions");
+  const disk = createPartitions(dir);
+  const record = (id,date) => ({id,date,taskId:"task-temp",start:"09:00",end:"10:00",note:"",content:id});
+  const data = {...seedState,records:[record("a","2026-04-01"),record("b","2026-03-31")]};
+  await disk.write(data);
+  return {fs,dir,disk,data,createPartitions};
+}
+
+test("升级检视：V1 缺省说明与归档标志可拆分重读",async t=>{
+  const {dir,createPartitions}=await partitionFixture(t);
+  const old=require("../migrate").migrateV1({workTypes:[],workItems:[{id:"a",name:"A"}],records:[]});
+  const disk=createPartitions(dir+"/legacy");
+  await disk.write(old);
+  assert.deepEqual(await disk.read(),JSON.parse(JSON.stringify(old)));
+});
+
+test("升级检视：损坏的恢复内容不得覆盖分片或丢弃日志",async t=>{
+  const {dir,fs,disk}=await partitionFixture(t);
+  const base=await fs.readFile(dir+"/manifest.json","utf8");
+  const current=await fs.readFile(dir+"/work-tree.json","utf8");
+  const previous=JSON.parse(base);
+  const hash=previous.hashes["work-tree.json"];
+  previous.hashes["work-tree.json"]=require("node:crypto").createHash("sha256").update(current+" ").digest("hex");
+  const original=JSON.stringify(previous);
+  await fs.writeFile(dir+"/manifest.json",original);
+  const pending=JSON.stringify({base:original,next:base,changes:[["work-tree.json","{}",hash]]});
+  await fs.writeFile(dir+"/.pending.json",pending);
+  await assert.rejects(disk.read);
+  assert.equal(await fs.readFile(dir+"/work-tree.json","utf8"),current);
+  assert.equal(await fs.readFile(dir+"/.pending.json","utf8"),pending);
+});
+
+test("分片：跨季移动、撤销和重做保留原有顺序，复盘写入不触碰工作文件",async t=>{
+  const {fs,dir,disk,data} = await partitionFixture(t);
+  const tree = dir+"/work-tree.json";
+  const initial = (await fs.stat(tree)).ino;
+  const store = require("../core/state-store").createStore({
+    history:require("../core/history").createHistory(),read:disk.read,write:disk.write
+  });
+  assert.deepEqual(await disk.read(),data);
+  const records = data.records.map(r=>({...r,date:"2026-04-02"}));
+  await store.save(data,{records},"跨季");
+  assert.deepEqual((await disk.read()).records,records);
+  await store.move("undo");
+  assert.deepEqual(await disk.read(),data);
+  await store.move("redo");
+  const quarter = dir+"/Records/2026-Q2.json";
+  const before = (await fs.stat(quarter)).ino;
+  const growth = {nodes:[{id:"a",type:"结果",title:"试验",body:"",projectId:null,tags:[],formed:""}],edges:[]};
+  await store.save(await disk.read(),{growth},"复盘");
+  assert.equal((await fs.stat(quarter)).ino,before);
+  assert.equal((await fs.stat(tree)).ino,initial);
+  assert.deepEqual(JSON.parse(await fs.readFile(dir+"/review.json")).growth,growth);
+});
+
+test("分片：云盘先同步了新增季度但清单未到时拒绝加载",async t=>{
+  const {fs,dir,disk} = await partitionFixture(t);
+  await fs.writeFile(dir+"/Records/2026-Q3.json",'{"records":[]}');
+  await assert.rejects(disk.read,/同步/);
+});
+
+test("分片：缺少季度时拒绝读写，不能以空数据覆盖",async t=>{
+  const {fs,dir,disk,data} = await partitionFixture(t);
+  await fs.unlink(dir+"/Records/2026-Q1.json");
+  await assert.rejects(disk.read);
+  await assert.rejects(disk.write(data,async()=>{}));
+});
+
+test("分片：进程意外退出后重开恢复上次完整数据",async t=>{
+  const {dir,fs,data,createPartitions} = await partitionFixture(t);
+  const script = `
+    const {createPartitions} = require("./core/partitions");
+    const fs = require("node:fs/promises");
+    const disk = createPartitions(process.argv[1],async(from,to)=>{
+      await fs.rename(from,to);
+      process.exit(42);
+    });
+    disk.read().then(state=>disk.write({...state,plans:{"2026-01-01":[]},records:[]},async()=>{}));
+  `;
+  assert.equal(require("node:child_process").spawnSync(process.execPath,["-e",script,dir]).status,42);
+  assert.deepEqual(await createPartitions(dir).read(),data);
+  assert.ok(!(await fs.readdir(dir)).includes(".pending.json"));
+});
+
+test("分片：多文件写入中断后恢复原有版本",async t=>{
+  const {dir,disk,data,createPartitions} = await partitionFixture(t);
+  let n=0;
+  const broken=createPartitions(dir,async (from,to)=>{
+    if (++n===2) throw Error("中断");
+    await require("fs/promises").rename(from,to);
+  });
+  await assert.rejects(broken.write({...data,plans:{"2026-01-01":[]},records:[]},async()=>{}));
+  assert.deepEqual(await disk.read(),data);
+});
+
 test("回退保护：服务读取错误不降级到本地，恢复后可重试", async () => {
   let disk = seedState, offline = false;
   const store = create({ location: { protocol:"http:" }, localStorage: { getItem: () => null },
