@@ -1,4 +1,4 @@
-const { parseTags } = require("./core/growth");
+const { parseTags } = require("./core/growth-model");
 const { normalizeRecordIds } = require("./core/storage");
 const MISC_TASK_NAME = "零碎工作";
 
@@ -40,6 +40,13 @@ function validate(value, version) {
         typeof node.createdAt !== "string" || !Number.isInteger(node.order)) fail();
     byId.set(node.id, node);
   }
+  validateProjects(value, version, byId);
+  validateTree(value, byId, fail);
+  validateRecords(value, byId, fail);
+  return value;
+}
+
+function validateProjects(value, version, byId) {
   const ids = version === 4 ? validateGrowth(value.growth, byId) : null;
   for (const node of value.nodes) {
     if (node.kind !== "project" || node.review === undefined) continue;
@@ -51,6 +58,9 @@ function validate(value, version) {
         new Set(pair[1]).size === pair[1].length && pair[1].every(id => ids.has(id)));
     if (!valid) throw new Error("项目复盘数据格式异常");
   }
+}
+
+function validateTree(value, byId, fail) {
   const temp = byId.get(TEMP_TASK.id);
   if (!temp?.fixed || temp.name !== TEMP_TASK.name || temp.kind !== "task" ||
       temp.parentId !== null || temp.done || temp.archived) fail();
@@ -75,6 +85,9 @@ function validate(value, version) {
       if (++depth > 4) fail();
     }
   }
+}
+
+function validateRecords(value, byId, fail) {
   for (const record of value.records) {
     if (byId.get(record?.taskId)?.kind !== "task" ||
         ("endNextDay" in record && typeof record.endNextDay !== "boolean") ||
@@ -83,7 +96,6 @@ function validate(value, version) {
   for (const [date, ids] of Object.entries(value.plans)) {
     if (validDate(date) && (!Array.isArray(ids) || ids.some((id) => typeof id !== "string"))) fail();
   }
-  return value;
 }
 
 function validateGrowth(growth, byId) {

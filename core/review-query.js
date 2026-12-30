@@ -1,7 +1,7 @@
 const {z} = require("zod");
 const {createHash} = require("node:crypto");
 const {create} = require("./work");
-const {collect,progress} = require("./project-desk");
+const {collect,progress} = require("./project-model");
 const {allocateByDate} = require("./time");
 
 const revision = state => createHash("sha256").update(JSON.stringify(state)).digest("hex");

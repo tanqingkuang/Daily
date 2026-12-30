@@ -1,6 +1,6 @@
 const { z } = require("zod");
-const graph = require("./growth");
-const desk = require("./project-desk");
+const graph = require("./growth-model");
+const desk = require("./project-model");
 const work = require("./work");
 
 const id = z.string().trim().min(1);

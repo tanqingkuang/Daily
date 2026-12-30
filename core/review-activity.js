@@ -73,6 +73,29 @@ const DailyActivity = (() => {
     return { metrics, sections, trend, rule };
   }
 
+  function activityIndex(records,work,byRecord,today) {
+    const stats = new Map();
+    function activity(id) {
+      if (!stats.has(id)) stats.set(id, { records: [], days: new Set(), minutes: 0, last: "" });
+      return stats.get(id);
+    }
+    const paths = new Map();
+    for (const r of records) {
+      if (!paths.has(r.taskId)) paths.set(r.taskId, work.nodePath(r.taskId));
+      for (const node of paths.get(r.taskId)) {
+        if (node.kind === "direction") continue;
+        const item = activity(node.id);
+        if (r.date <= today && r.date > item.last) item.last = r.date;
+        if (byRecord.has(r)) {
+          item.records.push(r);
+          item.days.add(r.date);
+          item.minutes += byRecord.get(r);
+        }
+      }
+    }
+    return activity;
+  }
+
   function follow({ range, byRecord }, { state, work, today = todayString() }, dates, duration) {
     const inside = date => date >= range.start && date <= range.end;
     const period = new Set(dates);
@@ -86,25 +109,7 @@ const DailyActivity = (() => {
       if (period.has(date) && Array.isArray(ids)) for (const id of ids) plan(id, date);
     }
     const plannedToday = new Set(work.plannedTasks(today).map(t => t.id));
-    const stats = new Map();
-    function activity(id) {
-      if (!stats.has(id)) stats.set(id, { records: [], days: new Set(), minutes: 0, last: "" });
-      return stats.get(id);
-    }
-    const paths = new Map();
-    for (const r of state.records) {
-      if (!paths.has(r.taskId)) paths.set(r.taskId, work.nodePath(r.taskId));
-      for (const node of paths.get(r.taskId)) {
-        if (node.kind === "direction") continue;
-        const item = activity(node.id);
-        if (r.date <= today && r.date > item.last) item.last = r.date;
-        if (byRecord.has(r)) {
-          item.records.push(r);
-          item.days.add(r.date);
-          item.minutes += byRecord.get(r);
-        }
-      }
-    }
+    const activity = activityIndex(state.records,work,byRecord,today);
     const planned = [], pool = [], projects = [], done = [];
     let overdue = 0, missed = 0;
     for (const node of state.nodes) {

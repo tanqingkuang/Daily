@@ -122,3 +122,40 @@ test("复盘检视：计划含自动日程和用户明确留空的日期",()=>{
   Object.assign(state.nodes[2],{taskType:"schedule",booking:{date:"2026-01-01",start:"09:00",end:"10:00"}});
   assert.deepEqual(query(state,{view:"plans"}).rows.map(r=>r.ids),[["t"],[]]);
 });
+
+test("跨会话保持地址和密钥，关闭再开启后旧密钥失效",async t=>{
+  const {tx,directory}=await setup(t);
+  const options={reviews:tx,workspace:"temp",file:path.join(directory,"device.json"),version:"1",enqueue:run=>run()};
+  const fresh=()=>require("../core/assistant").assistant(options);
+  const first=fresh();
+  t.after(()=>first.stop());
+  await first.init();
+  assert.equal((await first.status()).enabled,false);
+  await first.configure({enabled:true,preferences:"偏好"});
+  const original=first.connection("codex");
+  const {url,headers}=JSON.parse(first.connection("generic")).mcpServers.daily;
+  assert.ok(original.includes(url) && original.includes(headers.Authorization));
+  first.stop();
+  const next=fresh();
+  t.after(()=>next.stop());
+  await next.init();
+  assert.equal(next.connection("codex"),original);
+  await next.configure({enabled:false,preferences:""});
+  assert.throws(()=>next.connection("generic"));
+  await next.configure({enabled:true,preferences:""});
+  assert.equal((await fetch((await next.status()).url,{headers})).status,403);
+});
+
+test("组合、解除归属、解决问题和合并不丢材料",()=>{
+  const project={op:"project",projectId:"p",aim:"目的",gain:"收获"};
+  const parent={...create,id:"b",type:"结果"};
+  const move={op:"move",ids:["a"],parent:null,destination:"b"};
+  const state=apply(sample(),[create,mark,parent,project,move]);
+  assert.throws(()=>apply(state,[{op:"update",id:"b",type:"问题"}]));
+  const next=apply(state,[{...move,parent:"b",destination:null},{...create,id:"c"},
+    {op:"merge",from:"a",to:"c"},{op:"update",id:"c",solved:true,tags:["验证"]}]);
+  assert.equal(query(next,{view:"edges"}).total,0);
+  assert.equal(query(next,{view:"nodes",tag:"验证"}).rows[0].solved,true);
+  assert.deepEqual(query(next,{view:"marks"}).rows[0].ids,["c"]);
+  assert.deepEqual(query(next,{view:"tags"}).rows,["验证"]);
+});

@@ -1,15 +1,16 @@
 {
   "name": "daily",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "description": "每日工作时间记录与统计桌面应用",
   "main": "electron-main.js",
   "scripts": {
+    "quality": "node scripts/quality.js",
     "icons": "node scripts/generate-icons.js",
     "build:mac": "electron-builder --mac dir",
     "build:win": "electron-builder --win portable --x64",
     "desktop": "electron .",
-    "test:llt": "node --test tests/migrate.test.js tests/features.test.js tests/storage.test.js tests/assistant.test.js",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"core/*.js\" --test-coverage-include=migrate.js tests/migrate.test.js tests/features.test.js tests/storage.test.js tests/assistant.test.js",
+    "test:llt": "node --test tests/migrate.test.js tests/features.test.js tests/storage.test.js tests/assistant.test.js tests/quality.test.js",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"core/*.js\" --test-coverage-include=migrate.js tests/migrate.test.js tests/features.test.js tests/storage.test.js tests/assistant.test.js tests/quality.test.js",
     "test": "npm run test:llt && node --test tests/interactions.test.js && node tests/smoke.js"
   },
   "keywords": [],
@@ -48,8 +49,10 @@
     }
   },
   "devDependencies": {
+    "acorn": "^8.19.2",
     "electron": "^42.4.0",
     "electron-builder": "^26.15.3",
+    "eslint-scope": "^9.1.3",
     "playwright": "^1.60.0"
   },
   "dependencies": {
