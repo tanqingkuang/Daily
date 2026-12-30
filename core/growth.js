@@ -672,6 +672,6 @@ const DailyGrowth = (() => {
     };
     return { render };
   }
-  return { parseTags, merge, filter, fields, bindTags, read, owners, mainOwner, ancestors, incomingIndex, reachable, link, unlink, remove, combine, summaryError, create };
+  return { parseTags, merge, filter, fields, bindTags, read, owners, mainOwner, ancestors, incomingIndex, reachable, link, unlink, regroup, remove, combine, summaryError, create };
 })();
 if (typeof module !== "undefined") module.exports = DailyGrowth;

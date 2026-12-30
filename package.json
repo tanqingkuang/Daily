@@ -8,8 +8,8 @@
     "build:mac": "electron-builder --mac dir",
     "build:win": "electron-builder --win portable --x64",
     "desktop": "electron .",
-    "test:llt": "node --test tests/migrate.test.js tests/features.test.js tests/storage.test.js",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"core/*.js\" --test-coverage-include=migrate.js tests/migrate.test.js tests/features.test.js tests/storage.test.js",
+    "test:llt": "node --test tests/migrate.test.js tests/features.test.js tests/storage.test.js tests/assistant.test.js",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"core/*.js\" --test-coverage-include=migrate.js tests/migrate.test.js tests/features.test.js tests/storage.test.js tests/assistant.test.js",
     "test": "npm run test:llt && node --test tests/interactions.test.js && node tests/smoke.js"
   },
   "keywords": [],
@@ -53,6 +53,7 @@
   },
   "dependencies": {
     "chart.js": "4.4.9",
-    "marked": "18.0.11"
+    "marked": "18.0.11",
+    "zod": "^4.6.7"
   }
 }

@@ -56,6 +56,11 @@ const ProjectDesk = (() => {
     return [[tasks, project.tasks.length], [processed, records]];
   }
 
+  function reviewData({aim = "",gain = "",done = false}, marks, hasNodes) {
+    return !done && !aim.trim() && !gain.trim() && !hasNodes && !marks.size
+      ? null : {aim, gain, marks:[...marks], done};
+  }
+
   function create(root, { escape: esc, confirm, save, refresh }) {
     const icon = name => `<i data-lucide="${name}"></i>`;
     const duration = n => time.formatDetailedDuration(Math.round(n));
@@ -169,8 +174,8 @@ const ProjectDesk = (() => {
         if (!await confirm("项目复盘已在其他位置更新，仍用当前草稿覆盖？") || p !== current) return;
       }
       const { aim, gain } = draft;
-      const empty = !done && !aim.trim() && !gain.trim() && !visibleNodes().some(node => node.projectId === p.node.id) && !marks.size;
-      if (await write(p, empty ? null : { aim, gain, marks: [...marks], done }, editedNodes())) {
+      const review = reviewData({aim,gain,done}, marks, visibleNodes().some(node => node.projectId === p.node.id));
+      if (await write(p, review, editedNodes())) {
         drafts.delete(p.node.id);
         refresh();
         if (!done && current?.node.id === p.node.id) find(".message").textContent = "已保存";
@@ -466,6 +471,6 @@ const ProjectDesk = (() => {
     }
     return { render, hasDraft: id => drafts.has(id), discardDraft: id => drafts.delete(id), hasVisibleDraft };
   }
-  return { create, collect, progress };
+  return { create, collect, progress, reviewData };
 })();
 if (typeof module !== "undefined") module.exports = ProjectDesk;
