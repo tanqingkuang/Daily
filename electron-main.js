@@ -494,6 +494,21 @@ const store = createStore({
   } : (next, check) => writeState(next, check, true),
 });
 
+const reviews = require("./core/review-transactions").transactions({
+  directory:path.join(dataRoot,"Backups","review"),store,
+  current:async()=>{
+    if (!partitions || !fullStateReady) throw Error("请先打开应用并完成数据升级");
+    return businessState(await readState(false));
+  },
+  dirty:async()=> !fullWindow || fullWindow.isDestroyed() || fullWindow.webContents.executeJavaScript(
+    'Boolean(loading || projectDesk.hasAnyDraft() || document.querySelector(":is(#growth-desk,#project-desk) dialog[open]"))'
+  ),
+  refresh:()=>{
+    updateHistoryMenu();
+    if (fullWindow && !fullWindow.isDestroyed()) fullWindow.webContents.send("window:refresh");
+  }
+});
+
 ipcMain.handle("state:save", ({ sender }, changes, label) => enqueueStorage(async () => {
   if (!fullStateReady) throw new Error("请先完成数据升级");
   try {

@@ -52,3 +52,45 @@ test("MCP 仅接受本机授权客户端，可协商并按需读取",async t=>{
   const result = await client.callTool({name:"daily_read",arguments:{view:"overview"}});
   assert.equal(JSON.parse(result.content[0].text).counts.records,1);
 });
+
+const fs = require("node:fs/promises");
+const path = require("node:path");
+async function setup(t) {
+  const directory = await fs.mkdtemp(path.join(require("node:os").tmpdir(),"review-"));
+  t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+  const box = {state:sample(),dirty:false};
+  const tx = require("../core/review-transactions").transactions({
+    directory,current:()=>box.state,dirty:()=>box.dirty,refresh:()=>{},
+    store:{save:async(state,changes)=>{box.state={...state,...changes};}}
+  });
+  const write = async(actions,revision)=>tx.write({actions,summary:"测试",revision:revision??(await tx.list()).revision});
+  return {box,write,tx,directory};
+}
+test("拒绝草稿、过期写入及备份失败，不修改业务数据",async t=>{
+  const {box,write,tx,directory} = await setup(t);
+  box.dirty = true;
+  await assert.rejects(write([create]),/保存/);
+  box.dirty = false;
+  await assert.rejects(write([create],"old"),/变化/);
+  const {revision} = await tx.list();
+  await fs.rmdir(directory);
+  await fs.writeFile(directory,"blocked");
+  await assert.rejects(write([create],revision));
+  assert.deepEqual(box.state,sample());
+});
+test("保留最近 20 份，恢复最早一份前再次备份，不还原时间片",async t=>{
+  const {box,write,tx} = await setup(t);
+  await write([create]);
+  for(let i=1;i<=20;i++) await write([{op:"update",id:"a",title:String(i)}]);
+  const {backups,revision} = await tx.list();
+  assert.equal(backups.length,20);
+  box.state.records[0].content = "后补";
+  await assert.rejects(tx.restore(backups.at(-1).id,revision));
+  await tx.restore(backups.at(-1).id,(await tx.list()).revision);
+  assert.equal(box.state.growth.nodes[0].title,create.title);
+  assert.equal(box.state.records[0].content,"后补");
+  const list = await tx.list();
+  assert.equal(list.backups.length,20);
+  await tx.restore(list.backups[0].id,list.revision);
+  assert.equal(box.state.growth.nodes[0].title,"20");
+});

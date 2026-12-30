@@ -469,7 +469,7 @@ const ProjectDesk = (() => {
       }
       return false;
     }
-    return { render, hasDraft: id => drafts.has(id), discardDraft: id => drafts.delete(id), hasVisibleDraft };
+    return { render, hasAnyDraft: () => busy || drafts.size > 0, hasDraft: id => drafts.has(id), discardDraft: id => drafts.delete(id), hasVisibleDraft };
   }
   return { create, collect, progress, reviewData };
 })();

@@ -24,11 +24,11 @@ function createStore({ read, write, history }) {
     },current);
   }
 
-  async function save(base, changes, label, notify) {
+  async function save(base, changes, label, notify, strict = false) {
     const current = await currentState();
     const keys = Object.keys(changes);
     // Only compare submitted collections: other windows can change unrelated data.
-    if (!base || keys.some(key => !isDeepStrictEqual(base[key], current[key]))) {
+    if (!base || (strict && !isDeepStrictEqual(base,current)) || keys.some(key => !isDeepStrictEqual(base[key], current[key]))) {
       history.observe(current);
       throw Error("external");
     }
