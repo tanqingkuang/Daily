@@ -256,3 +256,14 @@ test("浏览器提示在桌面应用中升级旧版数据", async () => {
     await assert.rejects(store.load(), /请在桌面应用中升级旧版数据/);
   }
 });
+
+test("复盘检视：写入复盘不能顺带规范化工作文件",async t=>{
+  const {fs,dir,disk,data}=await partitionFixture(t);
+  await disk.write({...data,plans:{"2026-01-01":["task-temp"]}},()=>{},data);
+  const before=await fs.readFile(dir+"/work-tree.json","utf8");
+  const state=await disk.read();
+  const growth={nodes:[{id:"x",title:"结果",body:"",type:"结果",projectId:null,tags:[],formed:""}],edges:[]};
+  await disk.write({...state,growth},()=>{},state);
+  assert.equal(await fs.readFile(dir+"/work-tree.json","utf8"),before);
+  assert.deepEqual((await disk.read()).growth,growth);
+});

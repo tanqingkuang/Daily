@@ -28,8 +28,10 @@ function dataRows(state,f) {
       return {...project,path:p.title,minutes:p.minutes,tasks,records,
         review:review && {aim:review.aim,gain:review.gain,done:review.done}};
     });
-    case "plans": return Object.entries(plans).filter(([d])=>inRange(d))
-      .map(([date,ids])=>({date,ids:ids.filter(matchesTask)})).filter(p=>p.ids.length);
+    case "plans": return [...new Set([...Object.keys(plans),...nodes.flatMap(n=>n.booking?.date ? [n.booking.date] : [])])]
+      .filter(inRange).sort()
+      .map(date=>({date,ids:tree.plannedTasks(date).map(n=>n.id).filter(matchesTask),manual:Object.hasOwn(plans,date)}))
+      .filter(p=>p.ids.length || (p.manual && !f.taskId && !f.projectId));
     case "marks": return nodes.filter(n=>n.review && (!f.projectId || n.id===f.projectId))
       .flatMap(n=>n.review.marks.filter(([,ids])=>!f.nodeId || ids.includes(f.nodeId))
         .map(([key,ids])=>({projectId:n.id,key,ids})));

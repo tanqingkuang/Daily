@@ -60,8 +60,8 @@ async function setup(t) {
   t.after(()=>fs.rm(directory,{recursive:true,force:true}));
   const box = {state:sample(),dirty:false};
   const tx = require("../core/review-transactions").transactions({
-    directory,current:()=>box.state,dirty:()=>box.dirty,refresh:()=>{},
-    store:{save:async(state,changes)=>{box.state={...state,...changes};}}
+    directory,current:()=>box.state,dirty:()=>box.check ? box.check() : box.dirty,refresh:()=>{},
+    store:{save:async(state,changes)=>{if(box.fail) throw Error('blocked');box.state={...state,...changes};}}
   });
   const write = async(actions,revision)=>tx.write({actions,summary:"测试",revision:revision??(await tx.list()).revision});
   return {box,write,tx,directory};
@@ -93,4 +93,32 @@ test("保留最近 20 份，恢复最早一份前再次备份，不还原时间�
   assert.equal(list.backups.length,20);
   await tx.restore(list.backups[0].id,list.revision);
   assert.equal(box.state.growth.nodes[0].title,"20");
+});
+
+test("复盘检视：备份期间开始编辑必须阻止写入",async t=>{
+  const {box,write}=await setup(t);
+  let count=0;
+  box.check=()=>++count>1;
+  await assert.rejects(write([create]),/保存/);
+  assert.deepEqual(box.state,sample());
+});
+test("复盘检视：失败写入不消耗备份配额",async t=>{
+  const {box,write,tx}=await setup(t);
+  box.fail=true;
+  await assert.rejects(write([create]),/blocked/);
+  assert.equal((await tx.list()).backups.length,0);
+});
+test("复盘检视：已完成项目删除唯一关联后重新打开",()=>{
+  const state=apply(sample(),[create,mark,{op:"project",projectId:"p",done:true},{op:"remove",id:"a"}]);
+  assert.equal(state.nodes[1].review.done,false);
+});
+test("复盘检视：原地移动不损失说明",()=>{
+  const state=apply(sample(),[create,{...create,id:"b",type:"结果"},{op:"link",type:"组成",from:"a",to:"b",why:"原因"}]);
+  assert.deepEqual(apply(state,[{op:"move",ids:["a"],parent:"b",destination:"b"}]),state);
+});
+test("复盘检视：计划含自动日程和用户明确留空的日期",()=>{
+  const state=sample();
+  state.plans={"2026-01-02":[]};
+  Object.assign(state.nodes[2],{taskType:"schedule",booking:{date:"2026-01-01",start:"09:00",end:"10:00"}});
+  assert.deepEqual(query(state,{view:"plans"}).rows.map(r=>r.ids),[["t"],[]]);
 });

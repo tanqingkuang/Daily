@@ -2281,7 +2281,7 @@ test("AI 复盘：设置开启、标准客户端读写、刷新、撤销、恢�
   t.after(()=>client.close());
   const overview = JSON.parse((await client.callTool({name:"daily_read",arguments:{view:"overview"}})).content[0].text);
   assert.equal(overview.preferences,"一次一个问题");
-  const batch = {revision:overview.revision,summary:"新收获",actions:[{op:"create",id:"proof",type:"结果",title:"可复用"}]};
+  const batch = {revision:overview.revision,summary:"新收获",actions:[{op:"create",id:"proof",type:"结果",title:"可复用"},{op:"update",id:"proof",body:"批量写入"}]};
   const write = args=>client.callTool({name:"daily_review",arguments:args});
   assert.ok((await write(batch)).isError);
   await win.click("#assistant [data-action=close]");
@@ -2294,6 +2294,7 @@ test("AI 复盘：设置开启、标准客户端读写、刷新、撤销、恢�
   assert.equal(read().length,0);
   await win.evaluate(()=>dailyWorkStorage.move("redo"));
   assert.equal(read().length,1);
+  assert.equal(read()[0].body,'批量写入');
   await open();
   await win.waitForSelector("#assistant [data-action=restore]:enabled");
   await instance.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});

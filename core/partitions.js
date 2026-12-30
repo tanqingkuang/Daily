@@ -163,6 +163,13 @@ function createPartitions(dir,replace=fs.rename) {
     if (!expected && previous && !guard) throw Error("external");
     const {files,order} = split(state);
     if (!isDeepStrictEqual(join(files,order),state)) invalid();
+    // Preserve original bytes when a review-only operation sees normalized legacy fields.
+    if (expected && previous) {
+      const work = ({records,plans,nodes})=>({records,plans,nodes:nodes.map(({review,...node})=>node)});
+      if (isDeepStrictEqual(work(expected),work(state))) {
+        for (const [name,text] of old) if (name!==REVIEW) files.set(name,text);
+      }
+    }
     const hashes = Object.fromEntries([...files].map(([name,text])=>[name,digest(text)]));
     const next = encode({format:1,hashes,order});
     await guard?.();

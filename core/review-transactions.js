@@ -43,8 +43,9 @@ function backups(directory) {
     const review = snapshot(state);
     await atomic(file(id),JSON.stringify({summary,time,review,checksum:revision(review)}));
     await load(id);
-    return async()=> {
-      for (const name of existing.slice(19)) await fs.unlink(file(name));
+    return {discard:()=>fs.unlink(file(id)),prune:async()=> {
+      for (const name of existing.slice(19)) await fs.unlink(file(name)); // Keep the new snapshot plus 19 older ones.
+    }
     };
   }
   async function list() {
@@ -61,7 +62,7 @@ function backups(directory) {
 }
 
 // All calls are serialized by the same queue as UI saves and history navigation.
-function transactions({directory,current,store,dirty,refresh}) {
+function transactions({directory,current,store,dirty,refresh,unlock=()=>{}}) {
   const archive = backups(directory);
   async function commit(expected,summary,produce) {
     const state = await current();
@@ -70,10 +71,18 @@ function transactions({directory,current,store,dirty,refresh}) {
     const {nodes,growth} = await produce(state);
     if (isDeepStrictEqual(nodes,state.nodes) && isDeepStrictEqual(growth,state.growth))
       return {revision:expected,changed:false};
-    const prune = await archive.save(state,summary);
-    await store.save(state,{nodes,growth},summary,undefined,true);
+    const backup = await archive.save(state,summary);
+    try {
+      if (await dirty(true)) throw Error("请先保存或放弃当前编辑");
+      await store.save(state,{nodes,growth},summary,undefined,true);
+    } catch (error) {
+      await backup.discard().catch(()=>{});
+      throw error;
+    } finally {
+      await unlock();
+    }
     refresh();
-    await prune().catch(()=>console.warn("复盘旧备份清理失败"));
+    await backup.prune().catch(()=>console.warn("复盘旧备份清理失败"));
     return {changed:true,revision:revision(await current())};
   }
   return {

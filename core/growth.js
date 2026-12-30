@@ -152,6 +152,7 @@ const DailyGrowth = (() => {
 
   // Replace only the membership being edited; shared nodes keep their other owners.
   function regroup(growth, ids, parent, destination, group) {
+    if (!group && parent === destination) return {growth};
     const members = new Set(ids);
     const edges = growth.edges.filter(e => e.type !== "组成" || e.to !== parent || !members.has(e.from));
     const nodes = growth.nodes.map(node => {
@@ -173,15 +174,16 @@ const DailyGrowth = (() => {
     const records = new Set(), reopened = new Set();
     const updated = nodes.map(node => {
       if (!node.review?.marks.some(([, ids]) => ids.includes(source))) return node;
+      let reopen = false;
       const marks = node.review.marks.flatMap(([key, ids]) => {
         if (!ids.includes(source)) return [[key, ids]];
         records.add(key);
         const next = target === undefined ? ids.filter(id => id !== source) :
           [...new Set(ids.map(id => id === source ? target : id))];
-        if (!next.length) reopened.add(key);
+        if (!next.length) { reopened.add(key); reopen = true; }
         return next.length ? [[key, next]] : [];
       });
-      return { ...node, review: { ...node.review, marks } };
+      return { ...node, review: { ...node.review, marks, ...(reopen && node.review.done ? {done:false} : {}) } };
     });
     return { nodes: updated, records: records.size, reopened: reopened.size };
   }

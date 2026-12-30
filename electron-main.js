@@ -500,9 +500,17 @@ const reviews = require("./core/review-transactions").transactions({
     if (!partitions || !fullStateReady) throw Error("请先打开应用并完成数据升级");
     return businessState(await readState(false));
   },
-  dirty:async()=> !fullWindow || fullWindow.isDestroyed() || fullWindow.webContents.executeJavaScript(
-    'Boolean(loading || projectDesk.hasAnyDraft() || document.querySelector(":is(#growth-desk,#project-desk) dialog[open]"))'
+  dirty:async(lock=false)=> !fullWindow || fullWindow.isDestroyed() || fullWindow.webContents.executeJavaScript(
+    `(() => {
+      if (loading || projectDesk.hasAnyDraft() || document.querySelector(":is(#growth-desk,#project-desk) dialog[open]")) return true;
+      if (${lock}) document.body.inert = true;
+      return false;
+    })()`
   ),
+  unlock:async()=>{
+    if (fullWindow && !fullWindow.isDestroyed())
+      await fullWindow.webContents.executeJavaScript("document.body.inert = false").catch(()=>{});
+  },
   refresh:()=>{
     updateHistoryMenu();
     if (fullWindow && !fullWindow.isDestroyed()) fullWindow.webContents.send("window:refresh");
