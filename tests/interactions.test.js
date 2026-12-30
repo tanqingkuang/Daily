@@ -50,6 +50,33 @@ async function moveEditedRecord(note) {
   assert.equal(JSON.parse(fs.readFileSync(file)).records[0].taskId, "alpha");
 }
 
+test("首尾相接的短记录上下排列，时间重叠才并排", async () => {
+  const record = (id, start, end, taskId = "alpha") => ({ ...data.records[0], id, start, end, taskId, content: id });
+  const records = [data.records[0],
+    record("a", "16:46", "17:11"), record("b", "17:11", "17:22"), record("c", "17:22", "17:28"), record("d", "17:28", "18:08"),
+    record("other", "17:28", "17:50", "beta"),
+    record("e", "18:08", "18:10"), record("f", "18:09", "18:40"), record("g", "18:10", "18:12"), record("h", "18:12", "18:40")];
+  await page.evaluate(input => window.dailyWorkStorage.saveState(input), { ...data, records });
+  await page.reload();
+  await page.click('.nav-item[data-view="timeline"]');
+  await block.waitFor();
+  const boxes = await page.locator("#timeline-list [data-record-id]").evaluateAll(items => Object.fromEntries(items.map(item => {
+    const { left, right, top, bottom } = item.getBoundingClientRect();
+    return [item.dataset.recordId, { left, right, top, bottom, width: parseFloat(item.style.width) }];
+  })));
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 0.1, `${a} ≈ ${b}`);
+  for (const id of ["a", "b", "c", "d"]) assert.equal(boxes[id].width, 100);
+  for (const [upper, lower] of ["ab", "bc", "cd", "de", "eg", "gh"]) {
+    assert.ok(boxes[upper].bottom <= boxes[lower].top + 0.1, `${upper} 应在 ${lower} 上方`);
+  }
+  // 各项目共用时间轴，同一时刻在不同列对齐。
+  near(boxes.other.top, boxes.d.top);
+  near(boxes.f.bottom, boxes.h.bottom);
+  for (const id of ["e", "f", "g", "h"]) assert.equal(boxes[id].width, 50);
+  near(boxes.e.right, boxes.f.left);
+  near(boxes.g.left, boxes.e.left);
+});
+
 test("节奏切换短片阈值、查看当天和导出，切到跟进后不残留明细", async () => {
   const records = [...data.records, { ...data.records[0], id: "short", taskId: "alpha",
     start: "10:00", end: "10:20", content: "校验计划", note: "附注内容" }];

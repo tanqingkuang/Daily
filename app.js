@@ -720,7 +720,7 @@ function timelineBlocks(records, date) {
     .map((task) => ({ ...task.booking, taskId: task.id, reservation: true }));
   return [...records, ...reservations].map((record) => {
     const start = timeMinute(record.start);
-    return { record, start, end: Math.max(start, recordEndMinute(record)) };
+    return { record, start, end: Math.max(start, recordEndMinute(record)), project: work.firstProject(record.taskId)?.id ?? null };
   }).sort((a, b) => a.start - b.start);
 }
 
@@ -758,13 +758,18 @@ function timelineGeometry(blocks, first, last) {
     return y;
   };
   const visualEnd = ({ start, end }) => Math.max(position(end, true), position(start) + 28);
-  for (const { from } of blanks) {
-    const top = position(from);
-    const bottom = actual.reduce((max, block) => block.start < from && block.end <= from
-      ? Math.max(max, visualEnd(block)) : max, top);
-    if (bottom > top) offsets.push({ at: from, pixels: bottom - top });
+  // 短记录有最小高度：在空白和同项目后续记录的起点拉长时间轴，让它们排在短记录下方。须按时间先后累加。
+  const blankStarts = new Set(blanks.map(({ from }) => from));
+  const starts = new Set([...blankStarts, ...blocks.map(({ start }) => start)]);
+  for (const at of [...starts].sort((a, b) => a - b)) {
+    const projects = new Set(blocks.filter(({ start }) => start === at).map(({ project }) => project));
+    const top = position(at);
+    const bottom = blocks.filter(({ record, start, end, project }) => start < at && end <= at &&
+      (projects.has(project) || (blankStarts.has(at) && !record.reservation)))
+      .reduce((max, block) => Math.max(max, visualEnd(block)), top);
+    if (bottom > top) offsets.push({ at, pixels: bottom - top });
   }
-  return { origin, limit, blanks, collapsed, position, visualEnd };
+  return { origin, limit, blanks, collapsed, position };
 }
 
 const clock = (minute) => [Math.floor(minute / 60) % 24, minute % 60]
@@ -798,10 +803,8 @@ function timelineAxis(date, { origin, limit, position, blanks, collapsed }) {
 function timelineProjects(blocks) {
   const byProject = new Map();
   for (const block of blocks) {
-    const project = work.firstProject(block.record.taskId);
-    const id = project?.id ?? null;
-    if (!byProject.has(id)) byProject.set(id, []);
-    byProject.get(id).push(block);
+    if (!byProject.has(block.project)) byProject.set(block.project, []);
+    byProject.get(block.project).push(block);
   }
 
   const hues = [220, 158, 35, 263, 0, 192];
@@ -816,24 +819,26 @@ function timelineProjects(blocks) {
   return columns.filter(({ id }) => byProject.has(id)).map(column => ({ ...column, blocks: byProject.get(column.id) }));
 }
 
-function timelineClusters(projectBlocks, { position, visualEnd }) {
+// 只有时间真正重叠才并排；异常的零时长记录按 1 分钟算，避免盖住同一时刻的记录。
+const occupiedEnd = ({ start, end }) => Math.max(end, start + 1);
+
+function timelineClusters(projectBlocks) {
   const clusters = [];
   let clusterEnd = -Infinity;
   for (const block of projectBlocks) {
-    if (position(block.start) >= clusterEnd) clusters.push([]);
+    if (block.start >= clusterEnd) clusters.push([]);
     clusters.at(-1).push(block);
-    // 按显示高度（含最小高度）判断是否并排，避免短记录压住下一条。
-    clusterEnd = Math.max(clusterEnd, visualEnd(block));
+    clusterEnd = Math.max(clusterEnd, occupiedEnd(block));
   }
   return clusters;
 }
 
-function timelineCluster(cluster, { position, visualEnd }, editingId) {
+function timelineCluster(cluster, { position }, editingId) {
   const columnEnds = [];
   for (const block of cluster) {
-    const available = columnEnds.findIndex((end) => end <= position(block.start));
+    const available = columnEnds.findIndex((end) => end <= block.start);
     block.column = available < 0 ? columnEnds.length : available;
-    columnEnds[block.column] = visualEnd(block);
+    columnEnds[block.column] = occupiedEnd(block);
   }
   const width = 100 / columnEnds.length;
   return cluster.map(({ record, start, end, column }) => {
@@ -860,7 +865,7 @@ function timelineCluster(cluster, { position, visualEnd }, editingId) {
 function timelineColumn({ id, name, direction, color, blocks }, geometry, byRecord, editingId) {
   const minutes = blocks.reduce((sum, { record }) => sum + (byRecord.get(record) ?? 0), 0);
   const subtitle = [direction, formatDetailedDuration(Math.round(minutes))].filter(Boolean).join(" · ");
-  const projectEntries = timelineClusters(blocks, geometry)
+  const projectEntries = timelineClusters(blocks)
     .map(cluster => timelineCluster(cluster, geometry, editingId)).join("");
   return `<section class="calendar-project" data-project="${escapeHtml(id ?? "")}" style="--record-color:${color}">
     <header class="calendar-heading"><strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong><span>${escapeHtml(subtitle)}</span></header>
