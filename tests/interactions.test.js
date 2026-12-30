@@ -2260,3 +2260,48 @@ test("新增今天的时间片点进表单时结束时间改为现在，手改�
   await page.keyboard.type("23:58");
   assert.equal(await page.inputValue(end), "23:58");
 });
+
+test("AI 复盘：设置开启、标准客户端读写、刷新、撤销、恢复与停用",async t=>{
+  const {win,instance,root} = await isolatedDesktop(t,true);
+  await win.waitForSelector(".app-shell:not([inert])");
+  const open = ()=>instance.evaluate(({Menu})=>Menu.getApplicationMenu().items.find(i=>i.label==="设置")
+    .submenu.items.find(i=>i.label==="AI 辅助复盘").click());
+  await open();
+  await win.waitForSelector("#assistant:not([inert]) small:text('已关闭')");
+  await win.check("#assistant input");
+  await win.fill("#assistant textarea","一次一个问题");
+  await win.click("#assistant [data-action=save]");
+  await win.waitForSelector("#assistant small:text('127.0.0.1')");
+  const cfg = JSON.parse(fs.readFileSync(path.join(root,"review-assistant.json"),"utf8"));
+  const {Client} = require("@modelcontextprotocol/sdk/client/index.js");
+  const {StreamableHTTPClientTransport} = require("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const client = new Client({name:"test",version:"1"});
+  await client.connect(new StreamableHTTPClientTransport(new URL("http://127.0.0.1:"+cfg.port+"/mcp"),
+    {requestInit:{headers:{Authorization:"Bearer "+cfg.token}}}));
+  t.after(()=>client.close());
+  const overview = JSON.parse((await client.callTool({name:"daily_read",arguments:{view:"overview"}})).content[0].text);
+  assert.equal(overview.preferences,"一次一个问题");
+  const batch = {revision:overview.revision,summary:"新收获",actions:[{op:"create",id:"proof",type:"结果",title:"可复用"}]};
+  const write = args=>client.callTool({name:"daily_review",arguments:args});
+  assert.ok((await write(batch)).isError);
+  await win.click("#assistant [data-action=close]");
+  const result = await write({...batch,confirmed:true});
+  assert.ok(!result.isError,result.content[0].text);
+  await win.waitForFunction(()=>state.growth.nodes.length===1 && !loading);
+  assert.ok((await write({...batch,confirmed:true})).isError);
+  await win.evaluate(()=>dailyWorkStorage.move("undo"));
+  const read = ()=>JSON.parse(fs.readFileSync(path.join(root,"Data","review.json"))).growth.nodes;
+  assert.equal(read().length,0);
+  await win.evaluate(()=>dailyWorkStorage.move("redo"));
+  assert.equal(read().length,1);
+  await open();
+  await win.waitForSelector("#assistant [data-action=restore]:enabled");
+  await instance.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+  await win.click("#assistant [data-action=restore]");
+  await win.waitForFunction(()=>state.growth.nodes.length===0 && !loading);
+  assert.equal(read().length,0);
+  await win.uncheck("#assistant input");
+  await win.click("#assistant [data-action=save]");
+  await win.waitForSelector("#assistant small:text('已关闭')");
+  await assert.rejects(client.listTools());
+});

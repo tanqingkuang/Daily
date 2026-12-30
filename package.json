@@ -22,6 +22,7 @@
     "files": [
       "index.html",
       "manual.html",
+      "daily-review/SKILL.md",
       "docs/用户手册.md",
       "styles.css",
       "app.js",

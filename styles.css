@@ -1870,3 +1870,11 @@ button.timeline-tree-row[aria-pressed="true"] {
   .growth-line{fill:none;stroke-width:1.5}
   .growth-edge:is(.hot,:hover) > .growth-line {stroke-width:3}
 }
+
+#assistant { width:min(570px,94vw); padding:20px; }
+#assistant header { display:flex; align-items:center; justify-content:space-between; font-size:17px; }
+#assistant header button { font-size:22px; }
+#assistant select { display:block; width:100%; margin-top:6px; }
+#assistant .modal-actions { flex-wrap:wrap; }
+#assistant output { flex:1; overflow-wrap:anywhere; }
+#assistant small, #assistant p { color:var(--muted); }

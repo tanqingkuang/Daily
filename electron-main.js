@@ -509,6 +509,37 @@ const reviews = require("./core/review-transactions").transactions({
   }
 });
 
+const assistant = require("./core/assistant").assistant({
+  file:path.join(path.dirname(windowStateFile()),"review-assistant.json"),
+  workspace:dataRoot,reviews,enqueue:enqueueStorage,version:app.getVersion()
+});
+app.on("before-quit",assistant.stop);
+ipcMain.handle("assistant",async({sender},command,args)=>{
+  if (sender!==fullWindow?.webContents || !partitions || !fullStateReady) throw Error("请先打开分片工作区");
+  if (command==="export") {
+    const result = await dialog.showOpenDialog(fullWindow,{title:"选择导出 daily-review 的目录",properties:["openDirectory","createDirectory"]});
+    if (result.canceled) return "";
+    const dir = path.join(result.filePaths[0],"daily-review");
+    await fs.mkdir(dir,{recursive:true});
+    await fs.copyFile(path.join(__dirname,"daily-review","SKILL.md"),path.join(dir,"SKILL.md"),fs.constants.COPYFILE_EXCL);
+    return "已导出到 "+dir;
+  }
+  if (command==="restore") {
+    const result = await dialog.showMessageBox(fullWindow,{type:"warning",buttons:["取消","恢复"],defaultId:0,cancelId:0,
+      message:"恢复全部项目和成长复盘？当前复盘将先自动备份，工作记录保持不变。"});
+    if (result.response!==1) return "";
+  }
+  return enqueueStorage(async()=>{
+    if (command==="copy") {
+      require("electron").clipboard.writeText(assistant.connection(args));
+      return "配置已复制，含本机密钥，请勿分享。";
+    }
+    if (command==="save") await assistant.configure(args);
+    if (command==="restore") await reviews.restore(args.id,args.revision);
+    return assistant.status();
+  });
+});
+
 ipcMain.handle("state:save", ({ sender }, changes, label) => enqueueStorage(async () => {
   if (!fullStateReady) throw new Error("请先完成数据升级");
   try {
@@ -621,6 +652,12 @@ function setApplicationMenu(loginOptions) {
   const quit = { label: "退出", role: "quit" };
   const template = [
     { label: "设置", submenu: [{
+      label:"AI 辅助复盘",enabled:Boolean(partitions),
+      click:()=>{
+        if (windowState.mode==="ball") showFull();
+        fullWindow.webContents.send("assistant:open");
+      }
+    },{
       label: "开机自启动",
       type: "checkbox",
       enabled: canSetLogin,
@@ -677,6 +714,7 @@ function createTray() {
 
 app.whenReady().then(() => {
   if (!primaryInstance) return;
+  if (partitions) enqueueStorage(assistant.init);
   windowState = readWindowState();
   let forceFull = false;
   if (partitions) {
