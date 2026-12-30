@@ -69,7 +69,7 @@ storage.onReplacing(() => {
   if (saving) replacingFile = true;
 });
 
-async function saveChanges(changes) {
+async function saveChanges(changes, label = "更新记录") {
   if (saving || loading) return false;
   saving = true;
   replacingFile = false;
@@ -83,14 +83,19 @@ async function saveChanges(changes) {
     storageNotice(`${stage}，已等待 ${seconds} 秒。请勿关闭窗口，仍可查看统计。`);
   }, 1000);
   try {
-    const next = await storage.save(state, changes);
+    const next = await storage.save(state, changes, label);
     setPersistenceStatus(storage.mode === "browser" ? "已保存到浏览器" : "已保存到 JSON");
     replaceState(next);
     return true;
-  } catch {
+  } catch (error) {
     clearInterval(slow);
     storageNotice();
     setPersistenceStatus("保存失败");
+    if (error.message.includes("external")) {
+      await showMessage("数据文件已更新，本次修改未保存。请重新读取后再操作。");
+      void refreshFromStorage();
+      return false;
+    }
     await showMessage(replacingFile
       ? "保存失败，无法替换数据文件。请检查文件占用和目录权限，然后重试。"
       : "保存失败，变更未生效。请检查数据文件所在目录是否可写，然后重试。");
@@ -631,7 +636,7 @@ async function dropTimelineRecords(event, dropSelector, clearHover) {
     ...(!work.getNode(taskId) && { nodes: [...state.nodes, task] }),
     records: state.records.map((record) => changed.has(record)
       ? { ...record, taskId, taskType: taskType(task), bookingId: task.bookingId } : record),
-  })) {
+  }, changed.size > 1 ? "批量移动时间片" : "移动时间片")) {
     const form = document.querySelector("#entry-form");
     const previous = [...changed].find((record) => record.id === form.elements.recordId.value);
     const keepSelection = previous?.taskId === form.elements.taskId.value;
@@ -923,7 +928,7 @@ const projectDesk = ProjectDesk.create(document.getElementById("project-desk"), 
     if (!review) delete updated.review;
     const changes = { nodes: state.nodes.map(node => node === project ? updated : node) };
     if (edits.length) changes.growth = { ...state.growth, nodes: DailyGrowth.merge(state.growth.nodes, edits) };
-    return saveChanges(changes);
+    return saveChanges(changes, review?.done ? "完成项目复盘" : project.review?.done ? "重新打开项目复盘" : "保存项目复盘");
   },
   refresh: renderReview,
 });
@@ -1261,7 +1266,7 @@ function editRecord(id) {
 async function deleteRecord(id) {
   if (!id || saving || loading) return;
   if (!(await showMessage("确认删除这个时间片？", true))) return;
-  if (!(await saveChanges({ records: state.records.filter((record) => record.id !== id) }))) return;
+  if (!(await saveChanges({ records: state.records.filter((record) => record.id !== id) }, "删除时间片"))) return;
   resetEntryForm();
   refreshUi({ recordsOnly: true });
 }
@@ -1295,7 +1300,8 @@ async function copyText(text, statusElement) {
 }
 
 async function saveRecord(input, quick = false) {
-  const { record, error } = await work.saveRecord(input, quick, saveChanges);
+  const { record, error } = await work.saveRecord(input, quick,
+    changes => saveChanges(changes, input.recordId ? "修改时间片" : "新增时间片"));
   if (error) await showMessage(error);
   return record;
 }
@@ -1647,7 +1653,8 @@ const PLAN_GROUP_OPEN_LIMIT = 12;
 const planGroupOpen = new Map();
 
 async function savePlan(date, ids, changes = {}) {
-  return saveWorkChanges({ ...changes, plans: { ...state.plans, [date]: ids } });
+  return saveWorkChanges({ ...changes, plans: { ...state.plans, [date]: ids } },
+    { label: changes.nodes ? "新建并加入今日规划" : "调整今日规划" });
 }
 
 async function carryOverPlan() {
@@ -1711,7 +1718,7 @@ function bindPlanCreation(view, saveNodes) {
     const today = todayString();
     if (form.hasAttribute("data-join-plan")) {
       if (!(await savePlan(today, [...(state.plans[today] ?? []), node.id], changes))) return;
-    } else if (!(await saveNodes(changes.nodes))) {
+    } else if (!(await saveNodes(changes.nodes, { label: "新建工作项" }))) {
       return;
     }
     if (input.value.trim() === name) form.reset();
@@ -1762,20 +1769,20 @@ function bindPlan(editTask, changeCompletion, saveNodes) {
 }
 
 // 工作树变更使时间片编辑上下文失效；单纯调整计划和直接录入时间片不受影响。
-async function saveWorkChanges(changes, confirmation = "", title = "") {
+async function saveWorkChanges(changes, { confirmation = "", title = "", label } = {}) {
   if (saving || loading) return false;
   if (changes.nodes && entryModified()) {
     confirmation += "继续操作将放弃时间片中尚未保存的修改，是否继续？";
   }
   if (confirmation && !(await showMessage(confirmation, true, { title }))) return false;
-  if (!(await saveChanges(changes))) return false;
+  if (!(await saveChanges(changes, label))) return false;
   if (changes.nodes) resetEntryForm();
   refreshUi({ recordsOnly: Boolean(changes.nodes) });
   return true;
 }
 
-function saveNodes(nodes, confirmation) {
-  return saveWorkChanges({ nodes }, confirmation);
+function saveNodes(nodes, options) {
+  return saveWorkChanges({ nodes }, options);
 }
 
 async function changeCompletion(event) {
@@ -1789,7 +1796,7 @@ async function changeCompletion(event) {
 
 async function setCompletion(node, done) {
   const changes = work.completion(node, done);
-  return changes ? saveWorkChanges(changes) : false;
+  return changes ? saveWorkChanges(changes, { label: done ? "完成工作项" : "取消完成" }) : false;
 }
 
 function bindTaskDeadline(taskForm) {
@@ -1890,7 +1897,7 @@ function bindTaskEditor() {
     const node = work.getNode(taskId);
     if (!node?.booking) return;
     if (await saveNodes(state.nodes.map((item) => item === node ? { ...node, archived: true } : item),
-      "取消预约并归档此日程？已有时间片将保留。")) taskDialog.close();
+      { confirmation: "取消预约并归档此日程？已有时间片将保留。", label: "取消预约" })) taskDialog.close();
   };
   document.querySelector("#cancel-task-edit").onclick = () => taskDialog.close();
   taskForm.addEventListener("submit", async (event) => {
@@ -1906,7 +1913,7 @@ function bindTaskEditor() {
     }, todayString());
     if (error) return showMessage(error);
     const confirmation = converted ? "转换类型将清除不适用的属性和当前完成状态，保留历史时间片。继续吗？" : "";
-    if (await saveWorkChanges(changes, confirmation)) taskDialog.close();
+    if (await saveWorkChanges(changes, { confirmation, label: existing ? "修改工作项" : "新建工作项" })) taskDialog.close();
   });
   return editTask;
 }
@@ -1950,8 +1957,10 @@ function bindNodeEditor(editTask) {
     }
     const updated = { ...draft, name };
     if (draft.kind === "project") updated.description = form.elements.description.value.trim();
-    if (await saveNodes(work.getNode(draft.id) ? state.nodes.map((node) => node.id === draft.id ? updated : node) :
-      [...state.nodes, updated])) dialog.close();
+    const existing = work.getNode(draft.id);
+    const label = (existing ? "修改" : "新建") + (draft.kind === "project" ? "项目" : "方向");
+    if (await saveNodes(existing ? state.nodes.map((node) => node.id === draft.id ? updated : node) :
+      [...state.nodes, updated], { label })) dialog.close();
   });
   document.querySelector("#cancel-tree-edit").addEventListener("click", () => dialog.close());
   document.querySelector("#add-direction").addEventListener("click", () => edit(null, "direction", null));
@@ -2004,7 +2013,7 @@ function renameTreeNode(name, node) {
     row.draggable = draggable;
     input.replaceWith(name);
     if (save && value && value !== node.name && !saving && !loading) {
-      void saveNodes(state.nodes.map((entry) => entry.id === node.id ? { ...entry, name: value } : entry));
+      void saveNodes(state.nodes.map((entry) => entry.id === node.id ? { ...entry, name: value } : entry), { label: "重命名" });
     }
   }
   input.addEventListener("blur", () => finish(true));
@@ -2044,7 +2053,7 @@ async function deleteTreeNode(node) {
     await showMessage("此节点还有子节点或时间片，无法删除。");
     return;
   }
-  await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)), "确认删除这个节点？");
+  await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)), { confirmation: "确认删除这个节点？", label: "删除工作树节点" });
 }
 
 async function confirmTaskMerge(source, target) {
@@ -2052,9 +2061,10 @@ async function confirmTaskMerge(source, target) {
   const records = state.records.filter(record => record.taskId === source.id);
   const duration = formatReportDuration(records.reduce((sum, record) => sum + recordMinutes(record), 0));
   const { changes } = work.mergeTask(source, target);
-  if (changes) await saveWorkChanges(changes,
-    `将把 ${records.length} 条时间片、共 ${duration} 转到「${shortPath(labelPath(target.id))}」，并删除「${shortPath(labelPath(source.id))}」。`,
-    `${pathLabel(source.id)} → ${pathLabel(target.id)}`);
+  if (changes) await saveWorkChanges(changes, {
+    confirmation: `将把 ${records.length} 条时间片、共 ${duration} 转到「${shortPath(labelPath(target.id))}」，并删除「${shortPath(labelPath(source.id))}」。`,
+    title: `${pathLabel(source.id)} → ${pathLabel(target.id)}`, label: "合并工作项",
+  });
 }
 
 function chooseMergeTarget(source) {
@@ -2109,17 +2119,18 @@ async function runTreeAction(action, node, edit, editTask) {
   if (!node || isSystemTask(node)) return;
   if (action === "tree-add-misc" && node.kind === "project") {
     const task = work.projectMiscTask(node.id);
-    if (!state.nodes.includes(task)) await saveNodes([...state.nodes, task]);
+    if (!state.nodes.includes(task)) await saveNodes([...state.nodes, task], { label: "添加零碎工作" });
   }
   if (action === "tree-move-floating" && node.kind === "task" && node.parentId !== null) {
     await saveNodes(state.nodes.map(entry => entry === node ?
-      { ...entry, parentId: null, order: nextOrder(null) } : entry));
+      { ...entry, parentId: null, order: nextOrder(null) } : entry), { label: "移回未整理" });
   }
   if (action === "tree-settings") editTask(node);
   if (action === "tree-merge") chooseMergeTarget(node);
   if (action === "tree-description") edit(node);
   if (action === "tree-archive" && (node.archived || !node.done)) {
-    await saveNodes(state.nodes.map((entry) => entry === node ? { ...entry, archived: !entry.archived } : entry));
+    await saveNodes(state.nodes.map((entry) => entry === node ? { ...entry, archived: !entry.archived } : entry),
+      { label: node.archived ? "取消归档" : "归档" });
   }
   if (action === "tree-delete") await deleteTreeNode(node);
 }
@@ -2245,7 +2256,7 @@ function bindTreeDrag(map) {
     if (target.error) return showMessage(target.error);
     if (merge) return confirmTaskMerge(source, merge);
     await saveNodes(state.nodes.map((node) => node === source ?
-      { ...node, parentId, order: nextOrder(parentId) } : node));
+      { ...node, parentId, order: nextOrder(parentId) } : node), { label: "移动工作树节点" });
   });
 }
 
@@ -2479,7 +2490,11 @@ async function refreshFromStorage() {
       return false;
     }
     const { deferCarryOver, invalidBookings, ...data } = loaded;
+    const editId = !isMini && document.querySelector("#entry-form").elements.recordId.value;
+    const changed = editId && JSON.stringify(state.records.find(r => r.id === editId)) !==
+      JSON.stringify(data.records.find(r => r.id === editId));
     replaceState(data);
+    if (changed) resetEntryForm();
     showLoadedState(shell);
     const warning = invalidBookings?.join("、");
     if (!deferCarryOver && warning && warning !== lastBookingWarning) {
@@ -2499,7 +2514,63 @@ ${error.message}`, true);
   }
 }
 
+async function moveHistory(direction) {
+  if (saving || loading || document.querySelector("dialog[open], #export-modal.active")) return;
+  if (!isMini && state.nodes.some(n => projectDesk.hasDraft(n.id))) {
+    return showMessage("项目复盘有未保存的修改，请先保存或放弃。");
+  }
+  if (!isMini && entryModified() && !await showMessage("继续将放弃尚未保存的时间片修改，是否继续？", true)) return;
+  const container = document.querySelector(isMini ? "#mini-quick-record" : ".app-shell");
+  saving = container.inert = true;
+  try {
+    const result = await storage.move(direction);
+    if (!result.state) return;
+    replaceState(result.state);
+    if (isMini) {
+      refreshMini();
+      document.querySelector("[data-quick-status]").textContent = "";
+    } else {
+      resetEntryForm();
+      reviewDetailId = null;
+      refreshUi();
+    }
+    if (result.external) {
+      if (isMini) await expandMini(true);
+      await showMessage("数据文件已被外部修改，已重新加载并清空撤销历史。");
+    } else {
+      setPersistenceStatus((direction === "undo" ? "已撤销：" : "已重做：") + result.label);
+    }
+  } catch {
+    if (isMini) await expandMini(true);
+    await showMessage("无法撤销或重做，请检查数据文件后重试。");
+  } finally {
+    saving = container.inert = false;
+  }
+}
+
+function historyDirection(event, isMac) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey ||
+      event.target.isContentEditable || event.target.closest?.("textarea, input:not([type=checkbox],[type=radio],[type=button])")) return null;
+  if (!(isMac ? event.metaKey : event.ctrlKey)) return null;
+  const key = event.key.toLowerCase();
+  if (!isMac && key === "y" && !event.shiftKey) return "redo";
+  if (key === "z") return event.shiftKey ? "redo" : "undo";
+  return null;
+}
+
+function bindHistory() {
+  window.dailyWorkStorage?.onHistory(moveHistory);
+  const isMac = navigator.platform.startsWith("Mac");
+  document.addEventListener("keydown", event => {
+    const direction = historyDirection(event, isMac);
+    if (!direction) return;
+    event.preventDefault();
+    void moveHistory(direction);
+  });
+}
+
 function init() {
+  bindHistory();
   const today = todayString();
   document.querySelector("#timeline-date").value = today;
   if (isMini) {

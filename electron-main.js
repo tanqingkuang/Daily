@@ -3,6 +3,8 @@ const { mkdirSync, readFileSync, writeFileSync } = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
 const { randomUUID } = require("crypto");
+const { isDeepStrictEqual } = require("node:util");
+const history = require("./core/history").createHistory();
 const { setTimeout: delay } = require("timers/promises");
 
 const { TEMP_TASK, migrateV1, migrateV2, migrateV3, normalizeState } = require("./migrate");
@@ -40,9 +42,10 @@ async function withFileTimeout(operation) {
   }
 }
 
-async function replaceDataFile(tempFile, dataFile) {
+async function replaceDataFile(tempFile, dataFile, onReplace) {
   // 只重试明确失败的操作。未返回结果时不能再发起替换。
   for (let attempt = 0; ; attempt++) {
+    if (onReplace) await onReplace();
     try {
       await fs.rename(tempFile, dataFile);
       return;
@@ -63,8 +66,7 @@ async function writeState(nextState, onReplace, preserve = false) {
       pending = fs.writeFile(tempFile, `${JSON.stringify(normalized, null, 2)}\n`, { signal });
       return pending;
     });
-    if (onReplace) await onReplace();
-    await replaceDataFile(tempFile, dataFile);
+    await replaceDataFile(tempFile, dataFile, onReplace);
     return normalized;
   } catch (error) {
     // 超时后底层写入可能仍在进行，等它结束再清理，不影响下一次保存。
@@ -73,14 +75,14 @@ async function writeState(nextState, onReplace, preserve = false) {
   }
 }
 
-async function readState() {
+async function readState(create = true) {
   const dataFile = getDataFile();
   const read = () => withFileTimeout((signal) => fs.readFile(dataFile, { signal }));
   let content;
   try {
     content = await read();
   } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+    if (!create || error.code !== "ENOENT") throw error;
     // 云盘可能在读取和创建之间恢复了文件，只允许排他创建。
     try {
       await withFileTimeout((signal) =>
@@ -341,6 +343,8 @@ ipcMain.handle("window:move", (event, phase) => {
 ipcMain.handle("window:menu", (event) => {
   if (event.sender !== miniWindow?.webContents || expanded || windowState.mode !== "ball") return;
   const menu = Menu.buildFromTemplate([
+    ...historyItems(miniWindow),
+    { type: "separator" },
     { label: "回到完整模式", click: () => showFull() },
     { label: "退出", click: () => app.quit() },
   ]);
@@ -372,6 +376,9 @@ ipcMain.handle("state:load", (event) => enqueueStorage(async () => {
     }
   }
   if (loaded.migration) return { migration: loaded.migration };
+  const current = businessState(loaded);
+  windowBases.set(event.sender, current);
+  if (history.observe(current)) updateHistoryMenu();
   // 隐藏主窗口仅在后台预加载，切回完整模式时会重新读取并提示。
   if (full && windowState.mode === "ball") return { ...loaded, deferCarryOver: true };
   return loaded;
@@ -406,20 +413,43 @@ ipcMain.handle("state:migrate", (event) => enqueueStorage(async () => {
   miniWindow?.webContents.send("window:refresh");
   const invalidBookings = [];
   const normalized = normalizeState(loaded.upgraded, invalidBookings);
+  windowBases.set(event.sender, normalized);
+  history.observe(normalized);
   return invalidBookings.length ? { ...normalized, invalidBookings } : normalized;
 }));
 ipcMain.handle("state:cancel-migration", (event) => {
   if (event.sender === fullWindow?.webContents && approvedSource) app.quit();
 });
-ipcMain.handle("state:save", (event, changes) => enqueueStorage(async () => {
+const windowBases = new WeakMap();
+const { businessState, createStore } = require("./core/state-store");
+const store = createStore({
+  history,
+  read: () => readState(false),
+  write: (next, check) => writeState(next, check, true),
+});
+
+ipcMain.handle("state:save", ({ sender }, changes, label) => enqueueStorage(async () => {
   if (!fullStateReady) throw new Error("请先完成数据升级");
-  // 两个窗口可能持有不同快照，规划变更不能覆盖小球刚保存的时间片。
-  const current = await readState();
-  if (current.migration) throw new Error("请先完成数据升级");
-  // 只返回完成信号，避免每次录入都把完整历史再次复制到页面。
-  await writeState({ ...current, ...changes }, () => {
-    if (!event.sender.isDestroyed()) event.sender.send("state:replacing");
-  });
+  try {
+    const base = await store.save(windowBases.get(sender), changes, label || "更新记录", () => {
+      if (!sender.isDestroyed()) sender.send("state:replacing");
+    });
+    windowBases.set(sender, base);
+  } finally {
+    updateHistoryMenu();
+  }
+}));
+
+ipcMain.handle("history:move", ({ sender }, direction) => enqueueStorage(async () => {
+  if (!fullStateReady || !["undo", "redo"].includes(direction) ||
+      sender !== activeWindow()?.webContents) return {};
+  try {
+    const result = await store.move(direction);
+    if (result.state) windowBases.set(sender, result.state);
+    return result;
+  } finally {
+    updateHistoryMenu();
+  }
 }));
 ipcMain.handle("state:data-file", () => getDataFile());
 
@@ -436,11 +466,44 @@ function showManual() {
     backgroundColor: "#ffffff",
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
-  manualWindow.on("closed", () => { manualWindow = null; });
+  manualWindow.on("focus", () => setManualFocus(true));
+  manualWindow.on("blur", () => setManualFocus(false));
+  manualWindow.on("closed", () => { manualWindow = null; setManualFocus(false); });
   manualWindow.loadFile(path.join(__dirname, "manual.html"));
 }
 
+function activeWindow() {
+  return windowState.mode === "ball" ? miniWindow : fullWindow;
+}
+
+let manualFocused = false;
+function setManualFocus(value) {
+  manualFocused = value;
+  updateHistoryMenu();
+}
+
+function historyItems(target) {
+  const labels = history.labels();
+  return [["undo","撤销"],["redo","重做"]].map(([key,name]) => ({
+    label: labels[key] ? name + "：" + labels[key] : name,
+    enabled: Boolean(labels[key]) && (!!target || !manualFocused),
+    click: () => {
+      if (target || !manualFocused) (target || activeWindow())?.webContents.send("history:request", key);
+    },
+  }));
+}
+
+let loginSettings;
+let previousLabels;
+function updateHistoryMenu() {
+  const labels = { ...history.labels(), manualFocused };
+  if (isDeepStrictEqual(previousLabels, labels)) return;
+  previousLabels = labels;
+  setApplicationMenu(loginSettings);
+}
+
 function setApplicationMenu(loginOptions) {
+  loginSettings = loginOptions;
   const canSetLogin = app.isPackaged && (process.platform === "win32" || process.platform === "darwin");
   const about = {
     label: "关于",
@@ -451,8 +514,6 @@ function setApplicationMenu(loginOptions) {
     }),
   };
   const quit = { label: "退出", role: "quit" };
-  // Windows 只保留设置和帮助：输入框的复制粘贴等快捷键由系统原生处理，不依赖菜单。
-  // macOS 必须保留应用菜单和编辑菜单，否则 Cmd+C/V 等快捷键会失效。
   const template = [
     { label: "设置", submenu: [{
       label: "开机自启动",
@@ -470,19 +531,17 @@ function setApplicationMenu(loginOptions) {
       about,
     ] },
   ];
-  if (process.platform === "darwin") {
-    template.unshift(
-      { label: "每日工作记录", submenu: [about, quit] },
-      { label: "编辑", submenu: [
-        { label: "撤销", role: "undo" },
-        { label: "重做", role: "redo" },
+  template.unshift({ label: "编辑", submenu: [
+        ...historyItems(),
+        { type: "separator" },
+        { label: "撤销文本", role: "undo", accelerator: null },
+        { label: "重做文本", role: "redo", accelerator: null },
         { label: "剪切", role: "cut" },
         { label: "复制", role: "copy" },
         { label: "粘贴", role: "paste" },
         { label: "全选", role: "selectAll" },
-      ] },
-    );
-  }
+  ] });
+  if (process.platform === "darwin") template.unshift({ label: "每日工作记录", submenu: [about, quit] });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 

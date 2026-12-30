@@ -4,7 +4,9 @@ contextBridge.exposeInMainWorld("dailyWorkStorage", {
   loadState: () => ipcRenderer.invoke("state:load"),
   migrate: () => ipcRenderer.invoke("state:migrate"),
   cancelMigration: () => ipcRenderer.invoke("state:cancel-migration"),
-  saveState: (changes) => ipcRenderer.invoke("state:save", changes),
+  saveState: (changes, label) => ipcRenderer.invoke("state:save", changes, label),
+  move: direction => ipcRenderer.invoke("history:move", direction),
+  onHistory: callback => ipcRenderer.on("history:request", (_, direction) => callback(direction)),
   onReplacing: (callback) => {
     ipcRenderer.on("state:replacing", () => callback());
   },

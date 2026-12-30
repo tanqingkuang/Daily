@@ -62,7 +62,7 @@ async function main() {
     });
     const expectedLabels = process.platform === "darwin"
       ? ["每日工作记录", "编辑", "设置", "帮助"]
-      : ["设置", "帮助"];
+      : ["编辑", "设置", "帮助"];
     assert.deepStrictEqual(menu.labels, expectedLabels);
     assert.strictEqual(menu.hasDevTools, false);
     assert.strictEqual(menu.loginEnabled, false);
@@ -774,6 +774,21 @@ async function main() {
     await mini.locator("#mini-full").click();
     await page.waitForFunction(() => !document.querySelector(".app-shell").inert);
     assert.strictEqual(JSON.parse(fs.readFileSync(windowStateFile, "utf8")).mode, "full");
+    const modifier = process.platform === "darwin" ? "Meta" : "Control";
+    await page.waitForFunction(() => state.records.length === 12);
+    await page.click(".topbar");
+    await page.keyboard.press(modifier + "+z");
+    await page.waitForFunction(() => state.records.length === 11, null, { timeout: 3000 });
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(testDataFile)), restored);
+    await page.evaluate(() => window.dailyWorkWindow.mode("ball"));
+    await mini.waitForFunction(() => !loading && state.records.length === 11);
+    await mini.locator("#mini-ball").click();
+    await mini.locator("#mini-summary").click();
+    await mini.keyboard.press(modifier + "+Shift+z");
+    await mini.waitForFunction(() => state.records.length === 12, null, { timeout: 3000 });
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(testDataFile)), updated);
+    await mini.evaluate(() => window.dailyWorkWindow.mode("full"));
+    await page.waitForFunction(() => !loading && state.records.length === 12);
     const task = (id, parentId, order, fields = {}) =>
       ({ id, kind: "task", name: id, parentId, order, createdAt, ...fields });
     const readPlanData = () => JSON.parse(fs.readFileSync(testDataFile, "utf8"));

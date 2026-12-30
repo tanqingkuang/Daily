@@ -73,6 +73,7 @@ const DailyStorage = (() => {
 
   function create(host) {
     const desktop = host.dailyWorkStorage;
+    const history = !desktop && (typeof module === "undefined" ? DailyHistory : require("./history")).createHistory();
     let mode = "browser";
 
     async function load() {
@@ -88,6 +89,7 @@ const DailyStorage = (() => {
             mode = "server";
             return normalizeState(await response.json());
           }
+          if (mode === "server") throw Error("读取失败：" + response.status);
         } catch (error) {
           if (mode === "server") throw error;
         }
@@ -97,12 +99,8 @@ const DailyStorage = (() => {
       return saved ? normalizeState(JSON.parse(saved)) : structuredClone(seedState);
     }
 
-    async function save(current, changes) {
-      const next = normalizeRecordIds({ ...current, ...changes });
-      // 桌面端由主进程合并最新数据，不能用当前窗口的旧快照覆盖其他窗口。
-      if (mode === "desktop") {
-        await desktop.saveState(changes);
-      } else if (mode === "server") {
+    async function write(next) {
+      if (mode === "server") {
         const response = await host.fetch("/api/state", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -112,12 +110,27 @@ const DailyStorage = (() => {
       } else {
         host.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       }
+    }
+
+    async function save(current, changes, label = "更新记录") {
+      const next = normalizeRecordIds({ ...current, ...changes });
+      if (desktop) await desktop.saveState(changes, label);
+      else {
+        const persisted = JSON.parse(JSON.stringify(next));
+        await history.commit(current, persisted, label, write);
+        return persisted;
+      }
       return next;
+    }
+
+    async function move(direction) {
+      if (desktop) return desktop.move(direction);
+      return history.move(direction, await load(), write);
     }
 
     return {
       get mode() { return mode; },
-      load, save,
+      load, save, move,
       migrate: () => desktop.migrate(),
       cancelMigration: () => desktop.cancelMigration(),
       onReplacing: callback => desktop?.onReplacing(callback),

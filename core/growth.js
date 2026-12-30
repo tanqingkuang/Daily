@@ -308,10 +308,10 @@ const DailyGrowth = (() => {
         ${section("依据", [...(sources.get(id)?.values() ?? [])].map(line => `<p>${esc(line)}</p>`))}`;
     }
 
-    async function persist(changes, id = selectedId) {
+    async function persist(changes, label, id = selectedId) {
       busy = true;
       try {
-        if (!await save(changes)) return false;
+        if (!await save(changes, label)) return false;
         if (dialog.open) dialog.close();
         const moved = id !== selectedId;
         selectedId = id;
@@ -339,15 +339,15 @@ const DailyGrowth = (() => {
           alert.textContent = result.error;
           return;
         }
-        // 小球可能刚建了工作项，合并和删除会带上整份工作项，等刷新后再做。
-        if (result.changes.nodes && stale()) {
+        // 小球撤销可能使整个成长节点或关系集合过期。
+        if (stale()) {
           dialog.close();
           return notify("工作记录刚有更新，请重新操作。");
         }
         const button = form.querySelector(".primary-button");
         button.disabled = true;
         try {
-          if (!await persist(result.changes, result.id === undefined ? selectedId : result.id)) alert.textContent = "保存失败，请重试";
+          if (!await persist(result.changes, result.label, result.id)) alert.textContent = "保存失败，请重试";
         } catch {
           alert.textContent = "保存失败，请重试";
         } finally { button.disabled = false; }
@@ -366,7 +366,7 @@ const DailyGrowth = (() => {
         const updated = read(form, node);
         if (!updated) return void form.elements.title.focus();
         if (updated.type === "问题" && summaries.has(updated.id)) return { error: summaryError };
-        return { changes: nodeChanges(updated), id: updated.id };
+        return { changes: nodeChanges(updated), id: updated.id, label: node ? "修改成长节点" : "新增成长节点" };
       });
     }
 
@@ -415,7 +415,7 @@ const DailyGrowth = (() => {
         if (moved && state.growth.edges.some(old => same(old, additions[0]))) return { error: "已有这种关系，请直接修改那一条" };
         const base = moved ? unlink(state.growth, edge).growth : state.growth;
         const result = link(base, additions);
-        return result.error ? result : { changes: result };
+        return result.error ? result : { changes: result, label: edge ? "修改成长关系" : "添加成长关系" };
       });
       if (!edge) pick(form, nodes.filter(n => n !== node), chosen, true);
     }
@@ -423,8 +423,8 @@ const DailyGrowth = (() => {
     function combineDialog(node) {
       const chosen = new Set();
       let preview;
-      const form = popup("合并节点", picker + '<div class="growth-keep"></div><p>合并后不能撤销</p>', () =>
-        preview ? { ...preview, id: form.elements.keep.value } : { error: "请选择节点" });
+      const form = popup("合并节点", picker + `<div class="growth-keep"></div><p>合并后可撤销，仅保留本次运行的最近 ${DailyHistory.HISTORY_LIMIT} 步。</p>`, () =>
+        preview ? { ...preview, id: form.elements.keep.value, label: "合并成长节点" } : { error: "请选择节点" });
       const keep = form.querySelector(".growth-keep");
       function update() {
         const peer = byId([...chosen][0]);
@@ -451,8 +451,8 @@ const DailyGrowth = (() => {
         `<div>${esc(edge.type)} · ${esc(other(edge, node.id).title)}</div>`).join("")}
         ${edges.length > 8 ? `<div>等 ${edges.length} 条</div>` : ""}
         <p>断开关系 ${edges.length} 条，依据 ${records} 条，其中 ${reopened} 条回到未处理。</p>
-        ${summaries.has(node.id) ? "<p>组成它的节点都保留</p>" : ""}<p>删除后不能撤销</p>`,
-      () => ({ ...result, id: null }), "删除");
+        ${summaries.has(node.id) ? "<p>组成它的节点都保留</p>" : ""}<p>删除后可撤销，仅保留本次运行的最近 ${DailyHistory.HISTORY_LIMIT} 步。</p>`,
+      () => ({ ...result, id: null, label: "删除成长节点" }), "删除");
     }
 
     dialog.oncancel = event => { if (busy) event.preventDefault(); };
@@ -474,17 +474,17 @@ const DailyGrowth = (() => {
       const card = event.target.closest("article[data-id]");
       if (card) {
         const node = byId(card.dataset.id);
-        if (button?.matches(".growth-toggle")) return persist(nodeChanges({ ...node, solved: !node.solved }));
+        if (button?.matches(".growth-toggle")) return persist(nodeChanges({ ...node, solved: !node.solved }), "修改问题状态");
         return select(selectedId === node.id ? null : node.id);
       }
       const node = byId(selectedId);
       if (!node) return;
-      if (data.main !== undefined) return persist(nodeChanges({ ...node, mainId: data.main }));
-      if (data.unlink !== undefined) return event.detail > 1 ? undefined : persist(unlink(state.growth, state.growth.edges[data.unlink]));
+      if (data.main !== undefined) return persist(nodeChanges({ ...node, mainId: data.main }), "修改主要归属");
+      if (data.unlink !== undefined) return event.detail > 1 ? undefined : persist(unlink(state.growth, state.growth.edges[data.unlink]), "断开成长关系");
       if (data.editEdge !== undefined) return relation(node, state.growth.edges[data.editEdge]);
       if (data.growthAction === "near" || data.growthAction === "expand") return graph.open(node.id, data.growthAction === "near");
       if (data.growthAction === "edit") return edit(node);
-      if (data.growthAction === "toggle") return persist(nodeChanges({ ...node, solved: !node.solved }));
+      if (data.growthAction === "toggle") return persist(nodeChanges({ ...node, solved: !node.solved }), "修改问题状态");
       if (data.growthAction === "link") return relation(node);
       if (data.growthAction === "combine" || data.growthAction === "remove") {
         const message = blocked();

@@ -569,6 +569,12 @@ for (const [reason, patch] of [
   });
 }
 
+test("回退保护：编辑的时间片已不存在时不能报告保存成功", async () => {
+  const result = await scenario(parallel).save({ ...draft, recordId: "gone" });
+  assert.ok(result.error);
+  assert.equal(result.changes, undefined);
+});
+
 test("同一时刻选翌日可记满一天", async () => {
   const { record } = await scenario(parallel).save({ ...draft, end: "9", endNextDay: true });
   assert.equal(record.endNextDay, true);

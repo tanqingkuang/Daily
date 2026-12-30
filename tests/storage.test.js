@@ -2,6 +2,66 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { create, seedState } = require("../core/storage");
 
+test("回退保护：服务读取错误不降级到本地，恢复后可重试", async () => {
+  let disk = seedState, offline = false;
+  const store = create({ location: { protocol:"http:" }, localStorage: { getItem: () => null },
+    fetch: async (_, options) => {
+      if (options.body) disk = JSON.parse(options.body);
+      return { ok: !offline, status: offline ? 500 : 200, json: async () => disk };
+    } });
+  await store.save(await store.load(), { plans: { "2026-12-30": [] } });
+  offline = true;
+  await assert.rejects(store.move("undo"));
+  assert.equal(store.mode, "server");
+  offline = false;
+  assert.deepEqual((await store.move("undo")).state.plans, seedState.plans);
+});
+
+test("全局历史：最多十步，空保存不截断重做，新变更截断，重启不保留", async () => {
+  const { createHistory } = require("../core/history");
+  let disk = structuredClone(seedState);
+  const history = createHistory();
+  const write = async next => { disk = next; };
+  for (let n = 1; n <= 12; n++) {
+    await history.commit(disk, { ...disk, records: [...disk.records, { id: String(n) }] }, "新增时间片", write);
+  }
+  for (let i = 0; i < 10; i++) await history.move("undo", disk, write);
+  assert.equal(disk.records.length, 2);
+  assert.equal(history.labels().undo, "");
+  await history.commit(disk, structuredClone(disk), "空操作", write);
+  await history.move("redo", disk, write);
+  assert.equal(disk.records.length, 3);
+  await history.commit(disk, { ...disk, plans: { today: ["task"] } }, "调整规划", write);
+  assert.deepEqual(history.labels(), { undo: "调整规划", redo: "" });
+  assert.equal(createHistory().labels().undo, "");
+});
+
+test("全局历史：批量记录、节点、规划和成长关系一步恢复，写失败可重试，外部修改后不回退", async () => {
+  const history = require("../core/history").createHistory();
+  const before = { ...seedState, nodes: [{ id: "a" }, { id: "b" }], plans: { day: ["b"] },
+    records: [{ id: "1", taskId: "b" }, { id: "2", taskId: "b" }],
+    growth: { nodes: [{ id: "x" }, { id: "y" }], edges: [{ from: "x", to: "y" }] } };
+  const after = { ...before, nodes: [{ id: "a" }], plans: {}, growth: { nodes: [{ id: "x" }], edges: [] },
+    records: before.records.map(r => ({ ...r, taskId: "a" })) };
+  let disk = before;
+  const fail = async () => { throw Error("只读"); };
+  const write = async next => { disk = next; };
+  await assert.rejects(history.commit(disk, after, "合并", fail), /只读/);
+  assert.equal(history.labels().undo, "");
+  await history.commit(disk, after, "合并", write);
+  await assert.rejects(history.move("undo", disk, fail), /只读/);
+  assert.equal(history.labels().undo, "合并");
+  await history.move("undo", disk, write);
+  assert.deepEqual(disk, before);
+  await assert.rejects(history.move("redo", disk, fail), /只读/);
+  await history.move("redo", disk, write);
+  assert.deepEqual(disk, after);
+  disk = { ...disk, plans: { other: ["a"] } };
+  assert.equal((await history.move("undo", disk, write)).external, true);
+  assert.deepEqual(disk.plans, { other: ["a"] });
+  assert.deepEqual(history.labels(), { undo: "", redo: "" });
+});
+
 test("旧记录重复 ID：同一份数据反复加载、编辑、合并及保存后身份稳定，兼容旧复合标记", async () => {
   const r = { id: "dup", taskId: "a", date: "2026-01-01", start: "12:00", end: "13:00", content: "甲", note: "" };
   const legacy = 'duplicate:' + JSON.stringify([r.id,r.taskId,r.date,r.start,r.end,false,r.content,r.note]) + ':1';

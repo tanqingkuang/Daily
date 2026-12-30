@@ -261,6 +261,7 @@ const DailyWork = (() => {
     const project = selected?.kind === "project" ? selected : null;
     const task = project ? projectMiscTask(project.id) : selected;
     const original = state.records.find((record) => record.id === id);
+    if (id && !original) return { error: "该时间片已不存在，请重新选择。" };
     if (!canRecord(task, project, original, taskStatus)) return { error: "请选择可用的工作项。" };
     if (!quick && !content.trim()) return { error: "请填写工作内容。" };
     start = normalizeTime(start);

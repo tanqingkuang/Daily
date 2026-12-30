@@ -458,6 +458,8 @@ test("成长关系：一次连多个组成、改说明、换主要归属、断�
 });
 
 test("删除和合并成长节点：先看影响再确认，取消不改动，依据跟着转移或回到未处理", async () => {
+  const undoLabel = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+    .find(item => item.label === "编辑").submenu.items[0].label);
   const marks = [["record:r", ["a"]]];
   const extra = { records: [{ ...data.records[0], taskId: "alpha" }],
     nodes: data.nodes.map(n => n.id === "p" ? { ...n, review: { aim: "", gain: "", done: false, marks } } : n) };
@@ -476,16 +478,18 @@ test("删除和合并成长节点：先看影响再确认，取消不改动，�
   await button(dialog, "确定").click();
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(review().marks, [["record:r", ["b"]]]);
+  assert.equal(await undoLabel(), "撤销：合并成长节点");
   assert.deepEqual(readFile().growth.edges, [{ type: "演进", from: "b", to: "c", why: "" }]);
   assert.match(await aside.innerText(), /乙[\s\S]*合并自「甲」/);
   await button(aside, "删除").click();
-  assert.match(await dialog.innerText(), /丙[\s\S]*不能撤销/);
+  assert.match(await dialog.innerText(), /丙[\s\S]*可撤销/);
   await button(dialog, "取消").click();
   assert.equal(readFile().growth.nodes.length, 2);
   await button(aside, "删除").click();
   await button(dialog, "删除").click();
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(readFile().growth, { nodes: [readFile().growth.nodes[0]], edges: [] });
+  assert.equal(await undoLabel(), "撤销：删除成长节点");
   assert.deepEqual(review().marks, []);
 });
 
@@ -522,7 +526,7 @@ test("项目复盘草稿：不能把已有组成的结果存成问题，可放�
   await page.click("#review-growth");
   await growth.locator("article").first().click();
   await button(growth.locator("aside"), "删除").click();
-  await growth.locator("dialog").getByText("删除后不能撤销").waitFor();
+  await growth.locator("dialog").getByText(/删除后可撤销/).waitFor();
 });
 
 test("项目复盘草稿：关联的节点在别处删除后仍可保存，记录回到未处理", async () => {
@@ -1181,6 +1185,187 @@ test("仅修改已有时间片日期也需确认，取消后保留日期和编�
   await page.click('.nav-item[data-view="timeline"]');
   assert.equal(await date.inputValue(), "2020-01-03");
   assert.equal(await page.inputValue('#entry-form [name="recordId"]'), "r");
+});
+
+const modifier = process.platform === "darwin" ? "Meta" : "Control";
+test("历史快捷键：Windows 支持两种重做，输入法选词与文本编辑不触发", async () => {
+  assert.deepEqual(await page.evaluate(() => {
+    const key = { key: "z", ctrlKey: true, target: document.body };
+    return [{}, { key: "y" }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 },
+      { target: document.querySelector("#entry-form input[name=content], #entry-form textarea") }]
+      .map(change => historyDirection({ ...key, ...change }, false));
+  }), ["undo", "redo", "redo", null, null, null]);
+});
+test("回退保护：外部追加时间片后旧窗口普通保存不可覆盖", async () => {
+  const outside = readFile();
+  outside.records.push({ ...outside.records[0], id: "outside" });
+  fs.writeFileSync(file, JSON.stringify(outside));
+  const rejected = await page.evaluate(async () => {
+    try { await window.dailyWorkStorage.saveState({ records: [] }); return false; }
+    catch { return true; }
+  });
+  assert.deepEqual(readFile(), outside);
+  assert.ok(rejected);
+  await page.evaluate(() => refreshFromStorage());
+});
+
+test("回退保护：替换重试时外部改写不被覆盖", async () => {
+  await moveEditedRecord();
+  await app.evaluate(() => {
+    const files = process.getBuiltinModule("fs/promises");
+    const rename = files.rename;
+    files.rename = async (_, file) => {
+      files.rename = rename;
+      const data = JSON.parse(await files.readFile(file));
+      data.records[0].note = "同步更新";
+      await files.writeFile(file, JSON.stringify(data));
+      throw Object.assign(Error("busy"), { code: "EBUSY" });
+    };
+  });
+  const result = await page.evaluate(() => window.dailyWorkStorage.move("undo"));
+  assert.equal(readFile().records[0].note, "同步更新");
+  assert.ok(result.external);
+});
+
+test("回退保护：编辑中的时间片被小球撤销修改，返回时不沿用旧值", async () => {
+  await moveEditedRecord();
+  const miniPage = app.waitForEvent("window");
+  await page.evaluate(() => dailyWindow.mode("ball"));
+  const mini = await miniPage;
+  try {
+    await mini.waitForFunction(() => !loading);
+    await mini.evaluate(() => window.dailyWorkStorage.move("undo"));
+  } finally {
+    await mini.evaluate(() => dailyWindow.mode("full"));
+  }
+  await page.waitForFunction(() => !loading && state.records[0].taskId === "beta");
+  assert.equal(await page.inputValue('#entry-form [name="recordId"]'), "");
+});
+
+test("回退保护：成长编辑弹窗等待刷新时不把已撤销节点写回", async () => {
+  const growth = await seedGrowth([["a","甲"]]);
+  await page.evaluate(() => saveChanges({ growth: { ...state.growth, nodes: [...state.growth.nodes,
+    { ...state.growth.nodes[0], id: "b", title: "乙" }] } }));
+  await openGrowth();
+  await growth.locator("article").filter({hasText:"甲"}).click();
+  await button(growth.locator("aside"), "编辑").click();
+  await growth.getByLabel("标题").fill("新甲");
+  await page.evaluate(async () => {
+    await window.dailyWorkStorage.move("undo");
+    void refreshFromStorage();
+  });
+  await button(growth.locator("dialog"), "确定").click();
+  await growth.locator("dialog[open]").waitFor({state:"detached"});
+  const saved = readFile();
+  if (await page.isVisible("#message-dialog")) await page.click("#message-dialog [value=ok]");
+  assert.deepEqual(saved.growth.nodes.map(n => n.title), ["甲"]);
+});
+
+test("回退保护：用户手册聚焦时业务撤销禁用", async () => {
+  await moveEditedRecord();
+  const created = app.waitForEvent("window");
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === "帮助")
+    .submenu.items.find(i => i.label === "用户手册").click());
+  const manual = await created;
+  try {
+    await manual.locator("h1").waitFor();
+    await manual.bringToFront();
+    await manual.waitForFunction(() => document.hasFocus(), null, {timeout:3000});
+    assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+      .find(i => i.label === "编辑").submenu.items[0].enabled), false);
+  } finally { await manual.close(); }
+});
+
+test("全局历史：文本撤销不影响业务，编辑时间片的名称与菜单执行一致", async () => {
+  await block.click();
+  const note = page.locator('#entry-form [name="note"]');
+  await note.pressSequentially("abc");
+  await note.press(modifier + "+z");
+  assert.equal(await note.inputValue(), "");
+  assert.equal(readFile().records.length, 1);
+  await note.fill("编辑备注");
+  await page.click('#entry-form [type="submit"]');
+  await page.waitForFunction(() => state.records[0].note === "编辑备注");
+  const name = await app.evaluate(({ Menu }) => {
+    const undo = Menu.getApplicationMenu().items.find(i => i.label === "编辑").submenu.items[0];
+    undo.click();
+    return undo.label;
+  });
+  assert.equal(name, "撤销：修改时间片");
+  await page.waitForFunction(() => state.records[0].note === "");
+  assert.equal(readFile().records[0].note, "");
+});
+
+test("全局历史：新增成长节点后撤销、重做，列表与文件同步", async () => {
+  const desk = await openGrowth();
+  await desk.getByRole("button", { name: "新建成长节点" }).click();
+  await desk.getByLabel("标题").fill("可回退");
+  await desk.getByText("确定").click();
+  await desk.locator("article").waitFor();
+  await page.click(".topbar");
+  await page.keyboard.press(modifier + "+z");
+  await desk.locator("article").waitFor({ state: "detached" });
+  assert.equal(readFile().growth.nodes.length, 0);
+  await page.keyboard.press(modifier + "+Shift+z");
+  await desk.locator("article").waitFor();
+  assert.equal(readFile().growth.nodes[0].title, "可回退");
+});
+
+test("全局历史：合并后跨页面撤销和重做，界面与文件同步，编辑菜单显示名称", async () => {
+  const before = readFile();
+  await requestMerge();
+  await page.click('#message-dialog [value="ok"]');
+  await page.locator('#work-map [data-node="beta"]').waitFor({ state: "detached" });
+  const merged = readFile();
+  const labels = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+    .find(item => item.label === "编辑")?.submenu.items.map(item => item.label));
+  assert.ok((await labels()).includes("撤销：合并工作项"));
+  await page.click('.nav-item[data-view="timeline"]');
+  await page.keyboard.press(modifier + "+z");
+  await page.waitForFunction(() => state.records[0].taskId === "beta");
+  assert.deepEqual(readFile(), before);
+  assert.ok((await labels()).includes("重做：合并工作项"));
+  await page.keyboard.press(modifier + "+Shift+z");
+  await page.waitForFunction(() => state.records[0].taskId === "alpha");
+  assert.deepEqual(readFile(), merged);
+});
+
+test("全局历史：拖动后文件暂时不可用，恢复后仍可撤销、重做", async () => {
+  const before = readFile();
+  await moveEditedRecord();
+  const moved = readFile();
+  await page.click(".topbar");
+  fs.renameSync(file, file + ".offline");
+  try {
+    await page.keyboard.press(modifier + "+z");
+    await page.waitForSelector("#message-dialog[open]");
+    assert.equal(fs.existsSync(file), false);
+    assert.match(await page.innerText("#message-dialog"), /无法撤销/);
+    await page.click('#message-dialog [value="ok"]');
+    await page.waitForSelector(".app-shell:not([inert])");
+  } finally {
+    fs.renameSync(file + ".offline", file);
+  }
+  await page.keyboard.press(modifier + "+z");
+  await page.waitForFunction(() => state.records[0].taskId === "beta");
+  assert.deepEqual(readFile(), before);
+  await page.keyboard.press(modifier + "+Shift+z");
+  await page.waitForFunction(() => state.records[0].taskId === "alpha");
+  assert.deepEqual(readFile(), moved);
+});
+
+test("全局历史：文件被外部改写时拒绝撤销，不能写回旧快照", async () => {
+  await moveEditedRecord();
+  const outside = readFile();
+  outside.records[0].note = "来自另一台电脑";
+  fs.writeFileSync(file, JSON.stringify(outside));
+  await page.click(".topbar");
+  await page.keyboard.press(modifier + "+z");
+  await page.waitForSelector("#message-dialog[open]", { timeout: 1500 });
+  assert.match(await page.innerText("#message-dialog"), /外部/);
+  await page.click('#message-dialog [value="ok"]');
+  assert.deepEqual(readFile(), outside);
+  await page.waitForFunction(() => state.records[0].note === "来自另一台电脑");
 });
 
 test("工作树右键合并未整理工作项并保存时间片归属", async () => {
