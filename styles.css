@@ -681,10 +681,51 @@ button {
   dialog{width:min(540px,94vw);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);color:var(--text);font-size:14px}
   dialog::backdrop{background:#18304a40}
   dialog label{display:block;margin:12px 0}
+  .growth-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 108px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 2px;
+    margin-top: -6px;
+  }
+  .growth-tags button {
+    min-height: 28px;
+    padding: 3px 10px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: #f4f9fd;
+    color: var(--text);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  .growth-tags button:hover { background: #dceeff; }
+  .growth-tags button[aria-pressed="true"] { background: #08786e; border-color: #08786e; color: white; }
   input[type=search]{width:140px;max-width:100%;padding:8px;border:1px solid var(--line);border-radius:6px}
   dialog input[type=checkbox]{display:inline;width:auto}
   form:not(:has(option:checked[value="问题"])) .growth-solved{display:none}
   .choose{width:100%;padding:10px;border-bottom:1px solid var(--line)}
+}
+
+#project-desk {
+  dialog[open]:has(.project-choices) { display: flex; flex-direction: column; max-height: 90vh; }
+  .project-choices { overflow-y: auto; overscroll-behavior: contain; }
+  .project-choices .choose:hover {
+    background: #dceeff;
+    color: #103d6a;
+    box-shadow: inset 4px 0 #2876cf;
+  }
+  .project-choices .choose[aria-current="true"] {
+    background: #ccefe8;
+    color: #114d47;
+    box-shadow: inset 4px 0 #087f76;
+  }
+  .project-choices .choose:focus-visible { outline: 2px solid #1769b0; outline-offset: -2px; }
+  .current-label { padding: 1px 6px; border-radius: 4px; background: #08756b; color: white; font-size: 12px; }
+  .project-close { display: grid; place-items: center; width: 32px; }
 }
 
 #growth-desk {
@@ -1156,8 +1197,8 @@ body.mini-mode {
 #task-dialog form { display: grid; gap: 14px; }
 #task-dialog h3 { margin: 0; color: #64748b; font-size: 14px; }
 #task-dialog .task-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-.task-types { position: relative; }
-.task-types [role="tooltip"] {
+:is(.task-types, .relation-tools) { position: relative; }
+:is(.task-types, .relation-tools) [role="tooltip"] {
   display: none;
   position: absolute;
   bottom: calc(100% + 6px);
@@ -1169,8 +1210,13 @@ body.mini-mode {
   font-size: 13px;
   line-height: 18px;
 }
-.task-types button:hover + [role="tooltip"],
-.task-types:not(:has(button:hover)) button:focus-visible + [role="tooltip"] {
+.relation-tools [role="tooltip"] {
+  z-index: 3;
+  width: 100%;
+  pointer-events: none;
+}
+:is(.task-types, .relation-tools) button:hover + [role="tooltip"],
+:is(.task-types, .relation-tools):not(:has(button:hover)) button:focus-visible + [role="tooltip"] {
   display: block;
 }
 #task-dialog .task-pills button {
@@ -1781,11 +1827,15 @@ button.timeline-tree-row[aria-pressed="true"] {
   :is(.growth-grid,.growth-line-legend)[hidden]{display:none}
   .growth-line-legend{gap:10px}
   .growth-line-legend svg{width:31px;height:12px}
-  .growth-graph{min-width:0;margin-top:12px}
+  .growth-graph{min-width:0;margin-top:12px;position:relative}
+  .growth-scale{position:absolute;right:20px;bottom:16px;background:#173653;color:white;padding:4px 9px;border-radius:6px;pointer-events:none}
   .growth-graph nav{margin:8px 0}
   .growth-graph nav button{background:white;border-color:var(--line)}
   .growth-scroll{height:max(360px,calc(100vh - 330px));overflow:auto;scrollbar-gutter:stable;background:white;border:1px solid var(--line);border-radius:8px}
-  .growth-canvas{position:relative;isolation:isolate}
+  .growth-canvas{position:relative;isolation:isolate;user-select:none;min-width:100%;min-height:100%}
+  .growth-canvas.pan-ready,.growth-canvas.pan-ready .growth-node{cursor:grab}
+  .growth-canvas.panning,.growth-canvas.panning .growth-node{cursor:grabbing}
+  .growth-marquee{position:absolute;pointer-events:none;z-index:3;box-sizing:border-box;border:1px solid #08786e;background:rgb(8 120 110 / 12%)}
   .growth-canvas svg{position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
   .growth-axis{position:sticky;top:0;z-index:2;height:68px;background:white;border-bottom:1px solid #edf3f8}
   .growth-axis span{position:absolute;transform:translateX(-50%);white-space:nowrap;color:var(--muted);font-size:12px}
@@ -1800,7 +1850,23 @@ button.timeline-tree-row[aria-pressed="true"] {
   .growth-node[aria-pressed=true]{outline:2px solid var(--text);outline-offset:2px;z-index:1}
   .growth-segment button:focus-visible,.growth-graph button:focus-visible{outline:2px solid #2f80ed;outline-offset:2px}
   .growth-graph .dim{opacity:.22}
-  .growth-edge{fill:none;stroke-width:1.5}
-  .growth-edge.hot,.growth-edge.part{stroke-width:3}
-  .growth-edge.part.hot{stroke-width:5}
+  .relation-tools { flex-wrap:wrap; }
+  .relation-tools [data-level="组合"] {border-left:1px solid var(--line);margin-left:4px}
+  .relation-tools button[aria-pressed=true] { color:white; background:#08786e; }
+  &.linking :is(.growth-node,article,.growth-title) { cursor:crosshair; }
+  &.linking .growth-node.dim { opacity:1; }
+  :is(article,.growth-node).link-source {
+    opacity:1;
+    outline:3px solid #08786e;
+    outline-offset:2px;
+    box-shadow:0 0 0 2px white;
+  }
+  :is(article,.growth-node).link-target {
+    opacity:1;
+    outline:3px dashed #1769b0;
+    outline-offset:2px;
+    box-shadow:0 0 0 2px white;
+  }
+  .growth-line{fill:none;stroke-width:1.5}
+  .growth-edge:is(.hot,:hover) > .growth-line {stroke-width:3}
 }

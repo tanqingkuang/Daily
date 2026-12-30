@@ -936,7 +936,7 @@ const growthDesk = DailyGrowth.create(document.getElementById("growth-desk"), {
   escape: escapeHtml,
   save: saveChanges,
   stale: () => refreshWaiting,
-  blocked: () => state.nodes.some(node => projectDesk.hasDraft(node.id)) ? "项目复盘有未保存的修改，请先保存或放弃。" : "",
+  blocked: () => projectDesk.hasVisibleDraft(state, work) ? "项目复盘有未保存的修改，请先保存或放弃。" : "",
   notify: showMessage,
   refresh: renderReview,
 });
@@ -2042,10 +2042,6 @@ async function deleteTreeNode(node) {
     await showMessage("此项目已有复盘内容或成长节点，请归档保留。");
     return;
   }
-  if (projectDesk.hasDraft(node.id)) {
-    await showMessage("此项目的复盘有未保存的修改，请先到项目复盘保存或放弃。");
-    return;
-  }
   const children = state.nodes.filter(entry => entry.parentId === node.id);
   const ids = new Set([node.id, ...children.map(child => child.id)]);
   if (children.some(child => !work.isMiscTask(child)) ||
@@ -2053,7 +2049,10 @@ async function deleteTreeNode(node) {
     await showMessage("此节点还有子节点或时间片，无法删除。");
     return;
   }
-  await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)), { confirmation: "确认删除这个节点？", label: "删除工作树节点" });
+  const draft = projectDesk.hasDraft(node.id);
+  const confirmation = draft ? "此项目有未保存的复盘草稿。确认放弃草稿并删除项目？" : "确认删除这个节点？";
+  if (await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)), { confirmation, label: "删除工作树节点" }) && draft)
+    projectDesk.discardDraft(node.id);
 }
 
 async function confirmTaskMerge(source, target) {
@@ -2516,7 +2515,7 @@ ${error.message}`, true);
 
 async function moveHistory(direction) {
   if (saving || loading || document.querySelector("dialog[open], #export-modal.active")) return;
-  if (!isMini && state.nodes.some(n => projectDesk.hasDraft(n.id))) {
+  if (!isMini && projectDesk.hasVisibleDraft(state, work)) {
     return showMessage("项目复盘有未保存的修改，请先保存或放弃。");
   }
   if (!isMini && entryModified() && !await showMessage("继续将放弃尚未保存的时间片修改，是否继续？", true)) return;

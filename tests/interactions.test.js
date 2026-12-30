@@ -123,14 +123,20 @@ async function openDesk() {
   return page.locator("#project-desk");
 }
 
+async function seedSlices(taskIds, nodes = data.nodes) {
+  const records = taskIds.map((taskId, i) => ({ ...data.records[0], id: "slice" + i, taskId }));
+  await page.evaluate(changes => window.dailyWorkStorage.saveState(changes), { nodes, records });
+}
+
 async function saveDesk(desk) {
   await desk.getByRole("button", { name: "保存", exact: true }).click();
   await desk.getByText("已保存", { exact: true }).waitFor();
 }
 
 test("复盘回归：无片工作项新增首片后，仍可追溯并单独撤销原关联", async () => {
+  await seedSlices(["other"], [...data.nodes, { ...data.nodes[3], id: "other", name: "其他任务" }]);
   const desk = await openDesk();
-  await desk.locator("summary input").check();
+  await desk.locator("summary").filter({hasText:"alpha"}).locator("input").check();
   await desk.getByText("新建成长节点").click();
   await desk.getByLabel("标题").fill("调研结论");
   await desk.getByText("确定").click();
@@ -145,7 +151,7 @@ test("复盘回归：无片工作项新增首片后，仍可追溯并单独撤�
   await desk.getByText("取消").click();
   await desk.getByLabel("处理状态").selectOption({ label: "全部记录" });
   await desk.getByText("撤销").click();
-  assert.equal(await desk.locator(".record").count(), 1);
+  assert.equal(await desk.locator("details").filter({hasText:"alpha"}).locator(".record").count(), 1);
   assert.match(await desk.locator(".stats").innerText(), /0\/1/);
   await saveDesk(desk);
   await openDesk();
@@ -165,6 +171,7 @@ async function focusTomorrow() {
 }
 
 test("复盘回归：跨日完成确认仍然生效", async () => {
+  await seedSlices(["alpha"]);
   const desk = await openDesk();
   await desk.getByText("完成复盘").click();
   await page.waitForSelector("#message-dialog[open]");
@@ -175,7 +182,7 @@ test("复盘回归：跨日完成确认仍然生效", async () => {
   assert.match(await desk.innerText(), /暂无待复盘项目/);
 });
 
-test("复盘回归：删除唯一已忽略的时间片后，空白保存清除失效标记", async () => {
+test("复盘回归：删除唯一时间片后隐藏，补记后可清除失效标记", async () => {
   const records = [{ ...data.records[0], taskId: "alpha" }];
   await page.evaluate(records => window.dailyWorkStorage.saveState({ records }), records);
   const desk = await openDesk();
@@ -184,11 +191,15 @@ test("复盘回归：删除唯一已忽略的时间片后，空白保存清除�
   await saveDesk(desk);
   await page.evaluate(() => window.dailyWorkStorage.saveState({ records: [] }));
   await openDesk();
+  assert.match(await desk.innerText(), /暂无待复盘项目/);
+  await seedSlices(["alpha"], readFile().nodes);
+  await openDesk();
   await saveDesk(desk);
   assert.equal(JSON.parse(fs.readFileSync(file)).nodes.find(n => n.id === "p").review, undefined);
 });
 
 test("复盘回归：跨日刷新保留节点编辑及勾选", async () => {
+  await seedSlices(["alpha"]);
   const desk = await openDesk();
   await desk.locator("summary input").check();
   await desk.getByText("新建成长节点").click();
@@ -227,12 +238,126 @@ test("复盘回归：旧数据中相同 ID 的时间片独立忽略，重排后�
   assert.equal(await desk.locator(".record").count(), 0);
 });
 
+test("选择项目：长列表首尾都能关闭，切换已复盘后仍可关闭，保留草稿", async () => {
+  const nodes = [...data.nodes];
+  for (let i = 0; i < 40; i++) {
+    nodes.push({ ...data.nodes[2], id: "p" + i, name: "项目" + i },
+      { ...data.nodes[3], id: "t" + i, parentId: "p" + i });
+  }
+  await seedSlices(nodes.filter(n => n.kind === "task" && n.parentId).map(n => n.id), nodes);
+  const desk = await openDesk();
+  const trigger = desk.locator(".project");
+  const projectName = await trigger.innerText();
+  await desk.getByLabel("初衷").fill("保留草稿");
+  const dialog = desk.locator("dialog");
+  const close = dialog.getByRole("button", { name: "关闭", exact: true });
+  const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+  await trigger.click();
+  assert.equal(await cancel.count(), 0);
+  assert.ok(await close.isVisible());
+  const top = (await close.boundingBox()).y;
+  const active = dialog.locator('[aria-current="true"]');
+  assert.equal(await active.count(), 1);
+  const other = dialog.locator(".choose:not([aria-current=true])").first();
+  const background = row => row.evaluate(el => getComputedStyle(el).backgroundColor);
+  await close.hover();
+  const normal = await background(other);
+  await other.hover();
+  assert.equal(new Set([normal, await background(active), await background(other)]).size, 3);
+  assert.match(await active.innerText(), /当前/);
+  await dialog.locator(".choose").last().scrollIntoViewIfNeeded();
+  assert.equal((await close.boundingBox()).y, top);
+  await close.click();
+  await trigger.click();
+  await dialog.getByText("查看已复盘").click();
+  assert.equal(await cancel.count(), 0);
+  await close.click();
+  await trigger.click();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await trigger.innerText(), projectName);
+  assert.equal(await desk.getByLabel("初衷").inputValue(), "保留草稿");
+});
+
+test("选择项目：待复盘和已复盘按工作树排序，子项目紧随父项目", async () => {
+  const done = { review: { aim: "", gain: "", done: true, marks: [] } };
+  const project = (id, parentId, order, extra) => ({ ...data.nodes[2], id, name: id, parentId, order, ...extra });
+  const nodes = [...data.nodes, project("last", "d", 4, done), project("next", "d", 3),
+    project("sub", "p", 1), project("past", "d", 2, done),
+    { ...data.nodes[1], name: "first", id: "first", order: 0 }, project("start", "first", 1),
+    ...["next","sub","start","past","last"].map(parentId => ({ ...data.nodes[3], id: "task-" + parentId, parentId }))];
+  await seedSlices(["next","sub","start","past","last"].map(id => "task-" + id), nodes);
+  const desk = await openDesk();
+  const trigger = desk.locator(".project");
+  const names = desk.locator("dialog .choose b.grow");
+  await trigger.click();
+  assert.deepEqual(await names.allTextContents(), ["first / start", "d / p", "d / p / sub", "d / next"]);
+  await names.nth(2).click();
+  assert.match(await trigger.innerText(), /d \/ p \/ sub/);
+  await trigger.click();
+  await desk.getByText("查看已复盘").click();
+  assert.deepEqual(await names.allTextContents(), ["d / past", "d / last"]);
+  await page.keyboard.press("Escape");
+});
+
+test("选择项目：无时间片的项目不显示，有旧内容也不删除", async () => {
+  const empty = { ...data.nodes[2], id: "empty", name: "空项目", order: 0 };
+  const saved = { ...empty, id: "saved", name: "已写初衷", order: 2,
+    review: { aim: "已记录", gain: "", marks: [], done: false } };
+  await page.evaluate(nodes => {
+    localStorage.setItem("daily-project-review", "empty");
+    return window.dailyWorkStorage.saveState({ nodes });
+  }, [...data.nodes, empty, saved]);
+  const desk = await openDesk();
+  assert.match(await desk.innerText(), /暂无待复盘项目/);
+  assert.equal(readFile().nodes.find(n => n.id === "saved").review.aim, "已记录");
+  await seedSlices(["alpha"], readFile().nodes);
+  await openDesk();
+  await desk.locator(".project").click();
+  assert.deepEqual(await desk.locator("dialog .choose b.grow").allTextContents(), ["d / p"]);
+  await page.keyboard.press("Escape");
+  await seedSlices([], [data.nodes[0], data.nodes[1], empty, data.nodes[4]]);
+  await openDesk();
+  await desk.getByText("暂无待复盘项目").waitFor();
+});
+
+test("检视回归 P2-03：隐藏草稿不锁死空项目，取消后仍可选择删除", async () => {
+  await seedSlices(["alpha"]);
+  const desk = await openDesk();
+  await desk.getByLabel("初衷").fill("草稿");
+  await page.evaluate(() => saveChanges({records:[],nodes:state.nodes.filter(n=>n.id!=="alpha")}));
+  const remove = () => page.evaluate(() => { window.removal = deleteTreeNode(work.getNode("p")); });
+  const dialog = page.locator("#message-dialog");
+  await remove();
+  assert.match(await dialog.innerText(),/草稿/);
+  await dialog.locator("[value=cancel]").click();
+  await page.evaluate(()=>window.removal);
+  await remove();
+  assert.match(await dialog.innerText(),/草稿/);
+  await dialog.locator("[value=ok]").click();
+  await page.evaluate(()=>window.removal);
+  await page.waitForFunction(()=>!state.nodes.some(n=>n.id==="p"));
+});
+
+test("项目复盘：最后一条时间片移走后隐藏项目，撤销可找回草稿", async () => {
+  await seedSlices(["alpha"]);
+  const desk = await openDesk();
+  await desk.getByLabel("初衷").fill("研究思路");
+  await page.evaluate(() => saveChanges({ records: [] }));
+  await page.click("#review-growth");
+  await page.click("#review-project");
+  await desk.getByText("暂无待复盘项目").waitFor();
+  await page.keyboard.press(modifier + "+z");
+  await desk.getByLabel("初衷").waitFor({timeout:1500});
+  assert.equal(await desk.getByLabel("初衷").inputValue(), "研究思路");
+});
+
 test("复盘回归：切换长项目不继承前一项目的滚动位置", async () => {
   const nodes = [...data.nodes, { ...data.nodes[2], id: "q", name: "另一个项目" }];
   for (const parentId of ["p", "q"]) {
     for (let i = 0; i < 50; i++) nodes.push({ ...data.nodes[3], id: parentId+i, parentId });
   }
-  await page.evaluate(nodes => window.dailyWorkStorage.saveState({ nodes }), nodes);
+  await seedSlices(["alpha", "q0"], nodes);
   const desk = await openDesk();
   const list = desk.locator(".list");
   assert.ok(await list.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; }));
@@ -242,6 +367,7 @@ test("复盘回归：切换长项目不继承前一项目的滚动位置", async
 });
 
 test("复盘回归：空白保存不创建复盘，清空最后一段文字可回到未复盘", async () => {
+  await seedSlices(["alpha"]);
   const desk = await openDesk();
   const projectData = () => JSON.parse(fs.readFileSync(file)).nodes.find(n => n.id === "p");
   await desk.getByLabel("初衷").fill("  ");
@@ -278,8 +404,13 @@ test("项目复盘：清空多选、拖拽批量关联、保存后仅新增时�
   await click("取消");
   await desk.locator("summary input").check();
   await click("忽略");
+  assert.match(await desk.innerText(), /待总结/);
   await click("保存");
   await desk.getByText("已保存",{exact:true}).waitFor();
+  assert.match(await desk.innerText(), /待总结/);
+  await desk.locator(".project").click();
+  assert.match(await desk.locator("dialog .choose").innerText(), /待总结/);
+  await page.keyboard.press("Escape");
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).records,records);
   await page.evaluate(records => window.dailyWorkStorage.saveState({ records }),
     [...records,{ ...records[0],id:"four",content:"新增" }]);
@@ -287,6 +418,7 @@ test("项目复盘：清空多选、拖拽批量关联、保存后仅新增时�
   assert.equal(await desk.getByLabel("初衷").inputValue(),"验证假设");
   assert.match(await desk.innerText(),/结论 <1>/);
   assert.match(await desk.locator(".stats").innerText(),/3\/4/);
+  assert.match(await desk.innerText(), /复盘中/);
   assert.equal(await rows.count(),1);
   assert.match(await rows.innerText(),/新增/);
   await desk.locator("summary").dragTo(desk.locator("article"));
@@ -342,7 +474,48 @@ test("一条记录可关联多个节点，处理过的靠搜索或全部记录�
   assert.deepEqual(growth.nodes.map(n => [n.title, n.projectId]), [["甲结论", "p"], ["乙结论", "p"]]);
 });
 
+test("复盘标签：跨项目多选、直接输入、草稿复用，保存后两边可编辑", async () => {
+  await seedSlices(["alpha"]);
+  await seedGrowth([["a", "独立结果", { tags: ["标定", "验证"] }], ["b", "另一结果", { tags: ["验证"] }]]);
+  const desk = await openDesk();
+  const dialog = page.locator("dialog[open]");
+  const tags = dialog.getByLabel("标签", { exact: true });
+  const pick = name => dialog.getByRole("button", { name, exact: true });
+  await button(desk, "新建成长节点").click();
+  await dialog.getByLabel("标题").fill("阶段结论");
+  await tags.fill("预研");
+  assert.equal(await pick("验证").count(), 1);
+  await pick("标定").click();
+  await pick("验证").click();
+  assert.equal(await pick("验证").getAttribute("aria-pressed"), "true");
+  await pick("标定").click();
+  await pick("确定").click();
+  await button(desk, "新建成长节点").click();
+  await pick("预研").click();
+  await pick("取消").click();
+  assert.equal(readFile().growth.nodes.length, 2);
+  await saveDesk(desk);
+  assert.deepEqual(readFile().growth.nodes.at(-1).tags, ["预研", "验证"]);
+  await page.click("#review-growth");
+  const growth = page.locator("#growth-desk");
+  await button(growth, "新建成长节点").click();
+  await dialog.getByLabel("标题").fill("新认识");
+  await pick("预研").click();
+  await tags.fill((await tags.inputValue()) + "，新方向、预研");
+  await pick("确定").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(readFile().growth.nodes.at(-1).tags, ["预研", "新方向"]);
+  await page.click("#review-project");
+  await desk.getByTitle("编辑节点").click();
+  assert.equal(await pick("验证").getAttribute("aria-pressed"), "true");
+  await pick("新方向").click();
+  await pick("确定").click();
+  await saveDesk(desk);
+  assert.deepEqual(readFile().growth.nodes.find(n => n.title === "阶段结论").tags, ["预研", "验证", "新方向"]);
+});
+
 test("成长复盘：新建、查找、标记解决，项目复盘的旧草稿不覆盖这里的修改", async () => {
+  await seedSlices(["alpha"]);
   const node = { id: "g", type: "问题", title: "为何漂移", body: "", tags: ["标定"], projectId: "p", formed: "", solved: false };
   await page.evaluate(nodes => window.dailyWorkStorage.saveState({ growth: { nodes, edges: [] } }),
     [node, { ...node, id: "h", title: "别处改过", tags: [] }]);
@@ -352,10 +525,11 @@ test("成长复盘：新建、查找、标记解决，项目复盘的旧草稿�
   await desk.getByText("确定").click();
   await page.click("#review-growth");
   const growth = page.locator("#growth-desk");
+  await button(growth, "列表").click();
   const cards = growth.locator("article");
   await growth.getByRole("button", { name: "新建成长节点" }).click();
   await growth.getByLabel("标题").fill("方法 <b>边界</b>");
-  await growth.locator("dialog").getByLabel("标签").fill("验证、方法，验证");
+  await growth.locator("dialog").getByRole("textbox", { name: "标签", exact: true }).fill("验证、方法，验证");
   await growth.getByLabel("形成时间").fill("2026q4");
   await growth.getByText("确定").click();
   await growth.locator("dialog").waitFor({ state: "hidden" });
@@ -379,6 +553,7 @@ test("成长复盘：新建、查找、标记解决，项目复盘的旧草稿�
   assert.equal(nodes[1].solved, true);
   assert.equal(nodes.length, 3);
   await openGrowth();
+  await button(growth, "列表").click();
   assert.equal(await cards.count(), 3);
 });
 
@@ -388,6 +563,7 @@ test("成长复盘：两处改了同一个节点时先确认，来源项目不�
     { node, records: [{ ...data.records[0], taskId: "alpha" }], nodes: data.nodes.map(n => n.id === "p" ?
       { ...n, review: { aim: "", gain: "", done: false, marks: [["record:r", ["g"]]] } } : n) });
   const growth = await openGrowth();
+  await button(growth, "列表").click();
   assert.match(await growth.locator("article").innerText(), /依据 1/);
   await growth.locator("article button").first().click();
   assert.match(await growth.locator("aside").innerText(), /会议/);
@@ -420,6 +596,412 @@ const seedGrowth = async (nodes, edges = [], extra = {}) => {
   return growth;
 };
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+test("快捷关联：悬停或键盘聚焦显示对应提示，移开后隐藏", async () => {
+  const desk = await seedGrowth([["a","甲"]]);
+  const tools = desk.getByRole("group", { name: "关联工具" });
+  const tip = tools.getByRole("tooltip");
+  for (const [name, text] of Object.entries({组合:/新建/, 移出:/上一层/, 解散:/保留/, 演进:/先点.*再点/, 对照:/比较/, 相关:/联系/})) {
+    await button(tools, name).hover();
+    assert.equal(await tip.count(), 1);
+    assert.match(await tip.innerText(), text);
+  }
+  await desk.locator("article").hover();
+  assert.equal(await tip.count(), 0);
+  assert.equal(await button(tools, "选择").count(),0);
+  await button(tools, "演进").focus();
+  await page.keyboard.press("Tab");
+  assert.match(await tip.innerText(), /比较/);
+});
+
+test("层级操作：组合、移出、解散保留父节点，嵌套时只提升一级且整批可撤销", async () => {
+  const edge = (from,to) => ({type:"组成",from,to,why:""});
+  const other = {type:"相关",from:"a",to:"b",why:"保留"};
+  const desk = await seedGrowth([["a","甲"],["b","乙"],["p","上层"]],[edge("a","p"),edge("b","p"),other]);
+  const dialog = desk.locator("dialog");
+  const card = id => desk.locator('.growth-node[data-node="'+id+'"]');
+  await button(desk,"图谱").click();
+  await card("p").dblclick();
+  await card("a").click();
+  await card("b").click({modifiers:[modifier]});
+  await button(desk,"组合").click({timeout:1500});
+  await dialog.locator("[name=title]").fill("组合结果");
+  await button(dialog,"确定").click();
+  await dialog.waitFor({state:"hidden"});
+  const id = readFile().growth.nodes.find(n => n.title === "组合结果").id;
+  const edges = () => readFile().growth.edges;
+  assert.deepEqual(edges(),[other,edge("a",id),edge("b",id),edge(id,"p")]);
+  await card(id).dblclick();
+  await card("a").click();
+  await button(desk,"移出").click();
+  await page.waitForFunction(() => state.growth.edges.some(e => e.from==="a" && e.to==="p"));
+  assert.deepEqual(edges(),[other,edge("b",id),edge(id,"p"),edge("a","p")]);
+  await button(desk,"列表").click();
+  await desk.locator("article").filter({hasText:"组合结果"}).click();
+  await button(desk,"解散").click();
+  await button(dialog,"取消").click();
+  assert.equal(edges().length,4);
+  await button(desk,"解散").click();
+  await button(dialog,"确认解散").click();
+  await dialog.waitFor({state:"hidden"});
+  assert.deepEqual(edges(),[other,edge(id,"p"),edge("a","p"),edge("b","p")]);
+  assert.equal(readFile().growth.nodes.length,4);
+  await page.keyboard.press(modifier+"+z");
+  await page.waitForFunction(id => state.growth.edges.some(e => e.to===id),id);
+  assert.equal(edges().length,4);
+});
+
+test("层级操作：解散只释放直属节点，保留共享归属和子图，整批撤销", async () => {
+  const edges = [["a","p"],["b","p"],["a","q"],["c","b"]].map(([from,to]) => ({from,to,type:"组成",why:"说明"}));
+  const desk = await seedGrowth([["a","甲",{mainId:"p"}],["b","乙"],["c","丙"],["p","父"],["q","共享"]],edges);
+  await button(desk,"图谱").click();
+  await desk.locator('[data-node="p"]').click();
+  await button(desk,"解散").click();
+  await button(desk.locator("dialog"),"确认解散").click();
+  await desk.locator('[data-node="b"]').waitFor();
+  const growth = readFile().growth;
+  assert.deepEqual(growth.edges,edges.slice(2));
+  assert.equal(growth.nodes.find(n => n.id==="a").mainId,undefined);
+  assert.equal(growth.nodes.length,5);
+  await page.keyboard.press(modifier+"+z");
+  await page.waitForFunction(() => state.growth.edges.length===4);
+  assert.deepEqual(readFile().growth.edges,edges);
+});
+
+const part = (from,to) => ({from,to,type:"组成",why:""});
+async function reviewGraph(edges = []) {
+  const desk = await seedGrowth([["a","甲"],["b","乙"],["p","父"],["q","其他"]],edges);
+  await button(desk,"图谱").click();
+  const node = id => desk.locator('.growth-node[data-node="'+id+'"]');
+  return {desk,node,dialog:desk.locator("dialog")};
+}
+
+test("检视回归 P1-01：窗口尺寸变化后多选高亮仍与拖动对象一致", async () => {
+  const {desk,node} = await reviewGraph();
+  await node("a").click();
+  await node("b").click({modifiers:[modifier]});
+  const old = await node("a").elementHandle();
+  await desk.locator(".growth-scroll").evaluate(el => el.style.width="80%");
+  await page.waitForFunction(el=>!el.isConnected,old);
+  assert.equal(await desk.locator(".growth-node.link-source").count(),2);
+  await node("a").dragTo(node("p"));
+  await page.waitForFunction(()=>state.growth.edges.length===2);
+  assert.deepEqual(readFile().growth.edges,[part("a","p"),part("b","p")]);
+});
+
+test("检视回归 P1-02：详情新增归属后不可继续选中隐藏节点", async () => {
+  const {desk,node,dialog} = await reviewGraph();
+  await node("a").click();
+  await button(desk.locator("aside"),"添加关系").click();
+  await dialog.locator("select").selectOption({label:"归属：这里是所选节点的一部分"});
+  await dialog.getByRole("checkbox",{name:/乙/}).check();
+  await button(dialog,"确定").click();
+  await node("a").waitFor({state:"detached"});
+  await button(desk,"组合").click();
+  assert.equal(await dialog.isVisible(),false);
+  await page.locator("#message-dialog [value=ok]").click();
+  assert.deepEqual(readFile().growth.edges,[part("a","b")]);
+});
+
+test("检视回归：列表过滤掉所选节点后不能操作隐藏对象", async () => {
+  const {desk,dialog} = await reviewGraph();
+  await button(desk,"列表").click();
+  await desk.locator('article[data-id="a"]').click();
+  await desk.getByLabel("搜索成长节点").fill("乙");
+  await button(desk,"组合").click();
+  assert.equal(await dialog.isVisible(),false);
+  await page.locator("#message-dialog [value=ok]").click();
+});
+
+test("检视回归 P1-03：子图拖入替换当前归属，保留其他归属", async () => {
+  const {node} = await reviewGraph([part("a","p"),part("a","q"),part("b","p")]);
+  await node("p").dblclick();
+  await node("a").dragTo(node("b"));
+  await page.waitForFunction(()=>state.growth.edges.some(e=>e.to==="b"));
+  assert.deepEqual(readFile().growth.edges,[part("a","q"),part("b","p"),part("a","b")]);
+  assert.equal(readFile().growth.nodes.find(n=>n.id==="a").mainId,"b");
+});
+
+test("检视回归 P2-01：铺开进入共享父节点显示完整路径，移出只升一级", async () => {
+  const {desk,node} = await reviewGraph([part("a","b"),part("b","p"),part("b","q")]);
+  await button(desk,"全部铺开").click();
+  await node("b").dblclick();
+  assert.deepEqual(await desk.locator("nav button").allTextContents(),["高层","父","乙"]);
+  await node("a").click();
+  await button(desk,"移出").click();
+  await page.waitForFunction(()=>state.growth.edges.some(e=>e.from==="a" && e.to==="p"));
+  assert.deepEqual(readFile().growth.edges,[part("b","p"),part("b","q"),part("a","p")]);
+});
+
+test("检视回归：列表移动父节点后切回图谱，移出以新路径为准", async () => {
+  const desk = await seedGrowth([["x","子"],["y","旁支"],["b","父"],["p","旧"],["q","新"]],
+    [part("b","p"),part("y","p"),part("x","b")]);
+  const node = id => desk.locator('.growth-node[data-node="'+id+'"]');
+  await button(desk,"图谱").click();
+  await node("p").dblclick();
+  await node("b").dblclick();
+  await node("x").waitFor();
+  await button(desk,"列表").click();
+  await desk.locator('article[data-id="b"]').click();
+  await button(desk,"移入").click();
+  const dialog = desk.locator("dialog");
+  await dialog.getByRole("radio",{name:/新/}).check();
+  await button(dialog,"确认移入").click();
+  await dialog.waitFor({state:"hidden"});
+  await desk.locator('article[data-id="x"]').click();
+  await button(desk,"图谱").click();
+  await node("x").waitFor();
+  const path = await desk.locator("nav button").allTextContents();
+  await button(desk,"移出").click();
+  await page.waitForFunction(()=>!state.growth.edges.some(e=>e.to==="b"));
+  assert.deepEqual(readFile().growth.edges,[part("y","p"),part("b","q"),part("x","q")]);
+  assert.deepEqual(path,["高层","新","父"]);
+});
+
+test("检视回归 P2-02：列表中解散共享父节点必须先明确归属", async () => {
+  const {desk,dialog} = await reviewGraph([part("a","b"),part("b","p"),part("b","q")]);
+  await button(desk,"列表").click();
+  await desk.locator('article[data-id="b"]').click();
+  await button(desk,"解散").click();
+  assert.equal(await dialog.isVisible(),false);
+  assert.match(await page.locator("#message-dialog").innerText(),/子图/);
+  await page.locator("#message-dialog [value=ok]").click();
+});
+
+test("跨图移入：搜索隐藏目标，排除自身、后代和问题，保留其他归属，整批撤销", async () => {
+  const edges = [["a","p"],["b","p"],["a","s"],["d","a"],["t","s"]].map(([from,to]) => ({from,to,type:"组成",why:""}));
+  const desk = await seedGrowth([["a","甲"],["b","乙"],["p","当前"],["s","其他"],["d","后代"],["t","远端"],["q","疑问",{type:"问题",solved:false}]],edges);
+  await button(desk,"图谱").click();
+  const node = id => desk.locator('[data-node="'+id+'"]');
+  await node("p").dblclick();
+  await node("a").click();
+  await node("b").click({modifiers:[modifier]});
+  await button(desk,"移入").click({timeout:1200});
+  const dialog = desk.locator("dialog");
+  assert.equal(await dialog.getByText(/后代|疑问/).count(),0);
+  await dialog.getByLabel("查找节点").fill("远端");
+  await dialog.getByRole("radio",{name:/远端/}).check();
+  await button(dialog,"确认移入").click();
+  await dialog.waitFor({state:"hidden"});
+  assert.deepEqual(readFile().growth.edges,edges.slice(2).concat(edges.slice(0,2).map(e => ({...e,to:"t"}))));
+  await page.keyboard.press(modifier+"+z");
+  await page.waitForFunction(() => state.growth.edges.some(e => e.to==="p"));
+  assert.deepEqual(readFile().growth.edges,edges);
+});
+
+test("图谱缩放：鼠标锚点、上下限、恢复和横滚", async () => {
+  const desk = await seedGrowth(Array.from({length:30},(_,i) => [String(i),"节点"+i,{formed:String(1990+i)}]));
+  await button(desk,"图谱").click();
+  const scroll = desk.locator(".growth-scroll"), node = desk.locator(".growth-node").first();
+  const before = await node.boundingBox();
+  const wheel = opts => scroll.evaluate((el,opts) => {
+    const r = el.querySelector(".growth-node").getBoundingClientRect();
+    el.dispatchEvent(new WheelEvent("wheel",{clientX:r.x+10,clientY:r.y+10,bubbles:true,cancelable:true,...opts}));
+  },opts);
+  await wheel({deltaY:-10000});
+  const after = await node.boundingBox();
+  assert.equal(after.width,before.width*2);
+  assert.ok(Math.abs(after.x+10-before.x)<2 && Math.abs(after.y+10-before.y)<2);
+  await wheel({metaKey:true,deltaY:10000});
+  assert.equal((await node.boundingBox()).width,before.width/4);
+  await page.keyboard.press(modifier+"+0");
+  assert.equal((await node.boundingBox()).width,before.width);
+  await scroll.evaluate(el => el.scrollLeft=0);
+  await wheel({shiftKey:true,deltaY:120});
+  assert.ok(await scroll.evaluate(el => el.scrollLeft>0));
+  const {x,y} = await scroll.boundingBox();
+  await page.mouse.move(x+5,y+90);
+  await page.keyboard.down("Space");
+  await page.mouse.down();
+  await page.mouse.move(x+85,y+90);
+  await page.mouse.up();
+  await page.keyboard.up("Space");
+  assert.equal(await scroll.evaluate(el => el.scrollLeft),40);
+});
+
+test("边缘滚动：框选和拖动节点停在底边持续滚动，松手停止", async () => {
+  const desk = await seedGrowth(Array.from({length:140},(_,i) => [String(i),"节点"+i]));
+  await button(desk,"图谱").click();
+  const scroll = desk.locator(".growth-scroll");
+  for (const drag of [false,true]) {
+    await scroll.evaluate(el => el.scrollTop=0);
+    if (drag) await desk.locator(".growth-node").first().hover();
+    const {x,y,height} = await scroll.boundingBox();
+    const bottom = Math.min(y+height,await page.evaluate(()=>innerHeight));
+    if (!drag) await page.mouse.move(x+6,y+90);
+    await page.mouse.down();
+    await page.mouse.move(x+120,bottom-30,{steps:8});
+    await page.mouse.move(x+120,bottom-29);
+    try {
+      await page.waitForFunction(() => document.querySelector(".growth-scroll").scrollTop>90,null,{timeout:1800});
+    } finally { await page.mouse.up(); }
+    const top = await scroll.evaluate(el => el.scrollTop);
+    await scroll.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    assert.equal(await scroll.evaluate(el => el.scrollTop),top);
+  }
+});
+
+test("图谱：框选相交实时预览、追加、清空、批量关联及拖入", async () => {
+  const desk = await seedGrowth([["a","甲"],["b","乙"],["c","丙"]]);
+  await button(desk,"图谱").click();
+  const node = id => desk.locator('.growth-node[data-node="' + id + '"]');
+  const selected = () => desk.locator(".growth-node.link-source").allTextContents();
+  const mouse = page.mouse;
+  const corner = async id => {
+    const {x,y} = await node(id).boundingBox();
+    await mouse.move(x-8,y-8);
+    await mouse.down();
+    await mouse.move(x+4,y+4);
+  };
+  await corner("a");
+  assert.deepEqual(await selected(), ["甲"]);
+  await mouse.up();
+  await page.keyboard.down(modifier);
+  await corner("b");
+  await mouse.up();
+  await page.keyboard.up(modifier);
+  assert.deepEqual((await selected()).sort(), ["乙","甲"].sort());
+  const a = await node("a").boundingBox(), b = await node("b").boundingBox();
+  await mouse.click(a.x-8,a.y-8);
+  assert.deepEqual(await selected(), []);
+  await node("c").click();
+  await page.keyboard.down("Control");
+  await corner("b");
+  await mouse.up();
+  await page.keyboard.up("Control");
+  assert.deepEqual((await selected()).sort(), ["丙","乙"].sort());
+  for (const type of ["相关","组成"]) {
+    await mouse.move(Math.max(a.x,b.x)+a.width+6,Math.max(a.y,b.y)+a.height+6);
+    await mouse.down();
+    await mouse.move(Math.min(a.x,b.x)+5,Math.min(a.y,b.y)+5);
+    await mouse.up();
+    assert.equal((await selected()).length,2);
+    if (type === "组成") await node("a").dragTo(node("c"));
+    else {
+      await button(desk,"相关").click();
+      await node("c").click();
+    }
+    await page.waitForFunction(() => state.growth.edges.length === 2);
+    assert.deepEqual(readFile().growth.edges.map(e => [e.type,e.from,e.to]).sort(),[[type,"a","c"],[type,"b","c"]]);
+    await page.keyboard.press(modifier + "+z");
+    await page.waitForFunction(() => !state.growth.edges.length);
+  }
+});
+
+test("图谱：中键平移画布不改变框选", async () => {
+  const desk = await seedGrowth(Array.from({length:60},(_,i) => [String(i),"节点"+i]));
+  await button(desk,"图谱").click();
+  const scroll = desk.locator(".growth-scroll");
+  const {x,y} = await scroll.boundingBox();
+  await page.mouse.move(x+150,y+200);
+  await page.mouse.down({button:"middle"});
+  await page.mouse.move(x+60,y+100);
+  await page.mouse.up({button:"middle"});
+  assert.ok(await scroll.evaluate(el => el.scrollTop > 0 || el.scrollLeft > 0));
+  assert.equal(await desk.locator(".link-source").count(),0);
+});
+
+for (const view of ["列表", "图谱"]) {
+  test("快捷关联：" + view + " 先选节点后选关系，三种关系均多对一", async () => {
+    const desk = await seedGrowth([["a","甲"],["b","乙"],["c","丙"]]);
+    await button(desk, view).click();
+    const card = id => desk.locator(view === "列表" ? 'article[data-id="' + id + '"]' : '.growth-node[data-node="' + id + '"]');
+    const tools = desk.getByRole("group", { name: "关联工具" });
+    for (const type of ["演进","对照","相关"]) {
+      await card("a").click();
+      await card("b").click({modifiers:["Control"]});
+      await button(tools,type).click();
+      assert.equal(await desk.locator(".link-source").count(), 2);
+      assert.deepEqual(readFile().growth.edges, []);
+      await card("c").click();
+      await page.waitForFunction(() => state.growth.edges.length === 2);
+      assert.deepEqual(readFile().growth.edges, ["a","b"].map(from => ({type,from,to:"c",why:""})));
+      assert.equal(await tools.locator('[aria-pressed=true]').count(),0);
+      await page.keyboard.press(modifier + "+z");
+      await page.waitForFunction(() => !state.growth.edges.length);
+    }
+    await card("a").click();
+    await button(tools,"演进").click();
+    await card("c").click();
+    await page.waitForFunction(() => state.growth.edges.length === 1);
+    assert.equal(readFile().growth.edges[0].from, "a");
+  });
+
+  test("快捷关联：" + view + " 先选关系再点两端，自动退出，多选组成一次撤销", async () => {
+    const desk = await seedGrowth([["a","甲"],["b","乙"],["c","丙"]]);
+    await button(desk, view).click();
+    const card = id => desk.locator(view === "列表" ? 'article[data-id="' + id + '"]' : '.growth-node[data-node="' + id + '"]');
+    const tools = desk.getByRole("group", { name: "关联工具" });
+    await button(tools, "演进").click({timeout:1500});
+    await card("a").click();
+    await page.keyboard.press("Escape");
+    assert.equal(await tools.locator('[aria-pressed=true]').count(),0);
+    await button(tools,"演进").click();
+    await card("a").click();
+    await card("b").click();
+    await page.waitForFunction(() => state.growth.edges.length === 1);
+    assert.equal(await tools.locator('[aria-pressed=true]').count(),0);
+    assert.deepEqual(readFile().growth.edges, [{from:"a", to:"b", type:"演进", why:""}]);
+    assert.equal(await button(desk, "多选").count(), 0);
+    const toggle = id => card(id).click({ modifiers: ["Control"] });
+    await toggle("a");
+    await toggle("c");
+    await toggle("c");
+    assert.equal(await desk.locator(".link-source").count(), 1);
+    await card("a").click();
+    assert.equal(await desk.locator(".link-source").count(), 0);
+    await toggle("b");
+    assert.equal(await desk.locator(".link-source").count(), 2);
+    await toggle("b");
+    assert.equal(await desk.locator(".link-source").count(), 1);
+    await toggle("b");
+    assert.equal(await tools.locator('[aria-pressed=true]').count(),0);
+    assert.equal(await desk.locator(".link-source").count(), 2);
+    await card("b").dragTo(card("c"));
+    await page.waitForFunction(() => state.growth.edges.length === 3);
+    assert.deepEqual(readFile().growth.edges.slice(1).map(e => [e.type,e.from,e.to]), [["组成","a","c"],["组成","b","c"]]);
+    await page.keyboard.press(modifier + "+z");
+    await page.waitForFunction(() => state.growth.edges.length === 1);
+    assert.equal(readFile().growth.edges[0].type,"演进");
+  });
+}
+
+test("快捷关联：多选遇到循环整批拒绝，单个拖拽保留原关系说明", async () => {
+  const edge = { type:"组成", from:"c", to:"b", why:"已有说明" };
+  const desk = await seedGrowth([["a","甲"],["b","乙"],["c","丙"]], [edge]);
+  const card = id => desk.locator('article[data-id="' + id + '"]');
+  for (const id of ["a","b"]) await card(id).click({modifiers:[modifier]});
+  await card("a").dragTo(card("c"));
+  await page.locator("#message-dialog").getByText(/绕成圈/).waitFor({timeout:1500});
+  await page.click("#message-dialog [value=ok]");
+  assert.deepEqual(readFile().growth.edges, [edge]);
+  await page.keyboard.press("Escape");
+  await card("a").dragTo(card("b"));
+  await page.waitForFunction(() => state.growth.edges.length === 2);
+  assert.deepEqual(readFile().growth.edges, [edge, {type:"组成",from:"a",to:"b",why:""}]);
+  await card("c").dragTo(card("b"));
+  await page.locator("#message-dialog").getByText(/无需重复/).waitFor();
+  await page.click("#message-dialog [value=ok]");
+  assert.deepEqual(readFile().growth.edges[0], edge);
+});
+
+test("快捷关联：对照、相关按点击顺序保存，每次成功退出，问题不能接收组成", async () => {
+  const desk = await seedGrowth([["a","甲"],["b","乙"],["q","疑问",{type:"问题",solved:false}]]);
+  const tools = desk.getByRole("group", { name:"关联工具" });
+  const card = id => desk.locator('article[data-id="' + id + '"]');
+  await card("a").dragTo(card("q"));
+  await page.locator("#message-dialog").getByText(/只有结果/).waitFor();
+  await page.click("#message-dialog [value=ok]");
+  assert.equal(readFile().growth.edges.length, 0);
+  for (const type of ["对照","相关"]) {
+    await button(tools, type).click();
+    await card("a").click();
+    await card("b").click();
+    await page.waitForFunction(type => state.growth.edges.at(-1)?.type === type, type);
+    assert.equal(await tools.locator('[aria-pressed=true]').count(),0);
+    assert.deepEqual(readFile().growth.edges.at(-1), {type, from:"a", to:"b", why:""});
+  }
+});
 
 test("成长关系：一次连多个组成、改说明、换主要归属、断开，重开后仍在，绕圈时留在弹窗提示", async () => {
   const growth = await seedGrowth([["a", "甲"], ["b", "乙"], ["x", "总结 <1>"], ["y", "另一个总结"]]);
@@ -494,6 +1076,7 @@ test("删除和合并成长节点：先看影响再确认，取消不改动，�
 });
 
 test("项目复盘草稿：不能把已有组成的结果存成问题，可放弃修改，有草稿的项目先提示再删除", async () => {
+  await seedSlices(["alpha"]);
   const growth = await seedGrowth([["a", "甲", { projectId: "p" }], ["b", "乙"]]);
   const desk = page.locator("#project-desk"), message = page.locator("#message-dialog");
   await page.click("#review-project");
@@ -515,11 +1098,11 @@ test("项目复盘草稿：不能把已有组成的结果存成问题，可放�
   assert.match(await desk.locator("article .kind").innerText(), /结果/);
 
   await page.evaluate(() => saveChanges({ growth: { nodes: state.growth.nodes.map(n => ({ ...n, projectId: null })), edges: [] },
-    nodes: state.nodes.filter(n => n.id !== "alpha") }));
+    records: [], nodes: state.nodes.filter(n => n.id !== "alpha") }));
   await desk.getByLabel("初衷").fill("没保存");
   await page.evaluate(() => { void deleteTreeNode(state.nodes.find(n => n.id === "p")); });
-  await message.getByText(/复盘有未保存的修改/).waitFor();
-  await message.locator("[value=ok]").click();
+  await message.getByText(/未保存的复盘草稿/).waitFor();
+  await message.locator("[value=cancel]").click();
   assert.equal(readFile().nodes.some(n => n.id === "p"), true);
   // 项目在别处被删掉后，它的草稿不再挡住合并和删除。
   await page.evaluate(() => saveChanges({ nodes: state.nodes.filter(n => n.id !== "p") }));
@@ -590,6 +1173,7 @@ test("成长复盘：改关系不覆盖另一条，弹窗期间数据更新后�
 });
 
 test("成长复盘：连按回车或双击只断开一条关系，标记解决保留筛选，数据待刷新时重新打开复盘有正确提示", async () => {
+  await seedSlices(["alpha"]);
   const review = { aim: "初衷", gain: "", done: true, marks: [] };
   const growth = await seedGrowth([["a", "甲"], ["b", "乙"], ["c", "丙"], ["d", "丁"], ["e", "戊"], ["q", "疑问", { type: "问题", solved: false }]],
     ["b", "c", "d", "e"].map(to => ({ type: "演进", from: "a", to, why: to })),
@@ -638,7 +1222,11 @@ test("图谱：有关系时默认显示，单击看来路，双击进入组成�
   const painted = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   assert.equal(await button(growth, "图谱").getAttribute("aria-pressed"), "true");
   await node("甲").waitFor();
-  assert.equal(await growth.locator(".growth-graph [data-node]").count(), 6);
+  assert.equal(await growth.locator(".growth-graph [data-node]").count(), 5);
+  assert.equal(await node("乙").count(), 0);
+  assert.match(await growth.locator(".growth-edge.lifted title").textContent(), /甲.*乙/);
+  await button(growth, "全部铺开").click();
+  await painted();
   await node("乙").click();
   await painted();
   assert.match(await aside.innerText(), /乙[\s\S]*归属[\s\S]*来路[\s\S]*甲/);
@@ -646,10 +1234,11 @@ test("图谱：有关系时默认显示，单击看来路，双击进入组成�
   assert.doesNotMatch(await node("甲").getAttribute("class"), /dim/);
   await button(growth, "先看高层").click();
   await painted();
-  assert.deepEqual((await growth.locator(".growth-graph [data-node]").evaluateAll(all => all.map(el => el.dataset.node))).sort(), ["q", "x", "y", "z"]);
+  assert.deepEqual((await growth.locator(".growth-graph [data-node]").evaluateAll(all => all.map(el => el.dataset.node))).sort(), ["a", "q", "x", "y", "z"]);
   await node("总结").dblclick();
-  await node("甲").waitFor();
+  await node("乙").waitFor();
   await painted();
+  assert.equal(await growth.locator(".growth-graph [data-node]").count(), 1);
   assert.equal(await node("无关").count(), 0);
   await node("乙").click();
   await button(aside, "编辑").click();
@@ -670,6 +1259,30 @@ test("图谱：有关系时默认显示，单击看来路，双击进入组成�
   assert.doesNotMatch(await node("乙").getAttribute("class"), /dim/);
 });
 
+test("图谱：铺开后拖入整体自动收起，进入后只有成员，路径可返回", async () => {
+  const growth = await seedGrowth([["a","甲"],["b","乙"],["c","丙"]], [{type:"演进",from:"a",to:"b",why:"来路"}]);
+  await button(growth,"图谱").click();
+  await button(growth,"全部铺开").click();
+  const card = id => growth.locator('.growth-node[data-node="' + id + '"]');
+  await card("a").dragTo(card("c"));
+  await card("a").waitFor({state:"detached",timeout:1500});
+  const hit = growth.locator("g.lifted path[stroke=transparent]");
+  assert.equal(await hit.evaluate(el => {
+    const pt = el.getPointAtLength(el.getTotalLength()/2).matrixTransform(el.getScreenCTM());
+    return document.elementFromPoint(pt.x,pt.y) === el;
+  }), true);
+  await card("c").dblclick();
+  await card("a").waitFor();
+  assert.equal(await growth.locator(".growth-node").count(),1);
+  await button(growth,"高层").click();
+  await card("c").waitFor();
+  await button(growth,"列表").click();
+  await growth.locator('article[data-id=a]').click();
+  await button(growth,"图谱").click();
+  await card("a").waitFor();
+  assert.equal(await growth.locator(".growth-node").count(),1);
+});
+
 test("图谱：超过 30 张先看高层，从详情跳到收起的节点时显示它的周围", async () => {
   const nodes = [["x", "总结"], ["q", "悬而未决", { type: "问题", solved: false }], ...Array.from({ length: 32 }, (_, i) => ["n" + i, "部分" + i])];
   const edges = Array.from({ length: 32 }, (_, i) => ({ type: "组成", from: "n" + i, to: "x", why: "" }));
@@ -684,9 +1297,16 @@ test("图谱：超过 30 张先看高层，从详情跳到收起的节点时显�
   assert.equal(await growth.locator('.growth-graph [data-node="n5"]').getAttribute("aria-pressed"), "true");
   await button(growth, "退出").click();
   await page.waitForFunction(() => document.querySelectorAll(".growth-graph [data-node]").length === 2);
+  await button(growth,"列表").click();
+  await growth.locator('article[data-id="n5"]').click();
+  await button(growth,"图谱").click();
+  await button(growth.locator("nav"),"总结").waitFor({timeout:1500});
+  await growth.locator('.growth-node[data-node="n5"]').waitFor();
+  assert.equal(await cards.count(),32);
 });
 
 test("项目复盘有未保存草稿时，不能删除或合并成长节点", async () => {
+  await seedSlices(["alpha"]);
   const growth = await seedGrowth([["a", "甲"]]);
   await page.click("#review-project");
   await page.locator("#project-desk").getByLabel("得失").fill("草稿");
@@ -698,7 +1318,8 @@ test("项目复盘有未保存草稿时，不能删除或合并成长节点", as
   assert.equal(await growth.locator("dialog").isVisible(), false);
 });
 
-test("项目复盘：无时间片也能记录问题、确认忽略、完成及重开，时间复盘独立", async () => {
+test("项目复盘：记录问题、确认忽略、完成及重开，时间复盘独立", async () => {
+  await seedSlices(["alpha"]);
   const desk = await openDesk();
   await desk.getByLabel("得失").fill("待验证");
   await page.click("#review-time-tab");
@@ -1247,6 +1868,7 @@ test("回退保护：成长编辑弹窗等待刷新时不把已撤销节点写�
   await page.evaluate(() => saveChanges({ growth: { ...state.growth, nodes: [...state.growth.nodes,
     { ...state.growth.nodes[0], id: "b", title: "乙" }] } }));
   await openGrowth();
+  await button(growth, "列表").click();
   await growth.locator("article").filter({hasText:"甲"}).click();
   await button(growth.locator("aside"), "编辑").click();
   await growth.getByLabel("标题").fill("新甲");
@@ -1298,6 +1920,8 @@ test("全局历史：文本撤销不影响业务，编辑时间片的名称与�
 
 test("全局历史：新增成长节点后撤销、重做，列表与文件同步", async () => {
   const desk = await openGrowth();
+  assert.equal(await button(desk,"图谱").getAttribute("aria-pressed"),"true");
+  await button(desk,"列表").click();
   await desk.getByRole("button", { name: "新建成长节点" }).click();
   await desk.getByLabel("标题").fill("可回退");
   await desk.getByText("确定").click();

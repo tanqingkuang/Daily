@@ -41,10 +41,12 @@ const ProjectDesk = (() => {
     return [...projects.values()];
   }
 
+  const handled = (project,task) => task.rows.every(row => project.marks.has(row.key));
+
   function progress(project) {
     let tasks = 0, records = 0, processed = 0;
     for (const task of project.tasks) {
-      if (task.rows.every(row => project.marks.has(row.key))) tasks++;
+      if (handled(project,task)) tasks++;
       for (const row of task.rows) {
         if (!row.date) continue;
         records++;
@@ -67,7 +69,11 @@ const ProjectDesk = (() => {
     // Historical task decisions remain traceable but never participate in slice progress.
     const evidence = task => task.rows[0].date && current.marks.has(task.taskRow.key)
       ? [...task.rows, task.taskRow] : task.rows;
-    const phase = p => p.node.review?.done ? "已复盘" : p.node.review ? "复盘中" : "未复盘";
+    function phase(p) {
+      if (p.node.review?.done) return "已复盘";
+      if (p.tasks.every(task => handled(p,task))) return "待总结";
+      return p.node.review || p.marks.size ? "复盘中" : "未复盘";
+    }
 
     const editedNodes = () => [...draft.edits.values()].map(edit => edit.node);
     const isSummaryQuestion = node => node.type === "问题" &&
@@ -87,7 +93,10 @@ const ProjectDesk = (() => {
     function render(state, work) {
       growth = state.growth.nodes;
       growthEdges = state.growth.edges;
-      projects = collect(state, work);
+      // 无时间片的工作项也有一条占位记录，只有实际时间片带日期。
+      projects = collect(state, work).filter(p => p.tasks.some(task => task.rows.some(row => row.date)));
+      const order = new Map(work.projectOrder().map((id, index) => [id, index]));
+      projects.sort((a, b) => (order.get(a.node.id) ?? Infinity) - (order.get(b.node.id) ?? Infinity));
       for (const p of projects) {
         const saved = drafts.get(p.node.id);
         if (!saved) continue;
@@ -179,18 +188,24 @@ const ProjectDesk = (() => {
 
     function popup(content) {
       const dialog = find("dialog");
-      dialog.innerHTML = content + '<div class="end"><button class="secondary-button" data-do="close">取消</button></div>';
+      dialog.innerHTML = content;
+      if (!dialog.querySelector('[data-do="close"]')) {
+        dialog.insertAdjacentHTML("beforeend", '<div class="end"><button class="secondary-button" data-do="close">取消</button></div>');
+      }
       if (!dialog.open) dialog.showModal();
       lucide.createIcons();
     }
 
     function choose(done = false) {
       const choices = projects.map((p,i) => Boolean(p.node.review?.done) !== done ? "" :
-        `<button class="plain choose" data-do="pick" data-i="${i}">
-        <span class="row"><b class="grow">${esc(p.title)}</b>${done ? "重新打开" : drafts.has(p.node.id) ? "未保存" : phase(p)}</span>
+        `<button class="plain choose" data-do="pick" data-i="${i}" aria-current="${p.node.id === current?.node.id}">
+        <span class="row"><b class="grow">${esc(p.title)}</b>${p.node.id === current?.node.id ? '<span class="current-label">当前</span>' : ""}${drafts.has(p.node.id) ? "未保存 · " : ""}${done ? "重新打开" : phase(p)}</span>
         <span class="row">${meters(p)}</span></button>`).join("");
-      popup(`<div class="row"><h3 class="grow">选择项目</h3><button class="plain link" data-do="${done ? "choose" : "history"}">${done ? "返回待复盘" : "查看已复盘"}</button></div>
-        ${choices || "<p>暂无项目</p>"}`);
+      popup(`<div class="row"><h3 class="grow">选择项目</h3>
+          <button class="plain link" data-do="${done ? "choose" : "history"}">${done ? "返回待复盘" : "查看已复盘"}</button>
+          <button class="plain project-close" data-do="close" aria-label="关闭" title="关闭">${icon("x")}</button>
+        </div>
+        <div class="project-choices">${choices || "<p>暂无项目</p>"}</div>`);
     }
 
     function linked(node) {
@@ -216,7 +231,9 @@ const ProjectDesk = (() => {
         ${DailyGrowth.fields(n, esc)}
         <p role="alert"></p><div class="row"><small class="grow">${n ? "" : selected.size ? "关联已选 " + selected.size + " 条记录" : "关联项目整体"}</small>
         <button class="primary-button">确定</button></div></form>`);
-      find("form").onsubmit = event => {
+      const form = find("form");
+      DailyGrowth.bindTags(form, [...growth, ...editedNodes()]);
+      form.onsubmit = event => {
         event.preventDefault();
         const node = DailyGrowth.read(event.target, n ?? { projectId: current.node.id });
         if (!node) return event.target.elements.title.focus();
@@ -438,7 +455,16 @@ const ProjectDesk = (() => {
         }
       }
     };
-    return { render, hasDraft: id => drafts.has(id) };
+    function hasVisibleDraft(state, work) {
+      if (!drafts.size) return false;
+      // 时间片可能刚在其他页面移走，不能用上次渲染的项目列表判断。
+      const tasks = new Set(state.records.map(record => record.taskId));
+      for (const id of tasks) {
+        if (work.nodePath(id).some(node => drafts.has(node.id))) return true;
+      }
+      return false;
+    }
+    return { render, hasDraft: id => drafts.has(id), discardDraft: id => drafts.delete(id), hasVisibleDraft };
   }
   return { create, collect, progress };
 })();

@@ -1431,6 +1431,8 @@ async function main() {
           tags: ["甲", "乙"], projectId: project.id, formed: "", solved: false }]);
         await window.click('[data-view="review"]');
         await window.click("#review-growth");
+        await window.locator("#growth-desk .growth-node").getByText("升级前的问题").waitFor();
+        await window.locator("#growth-desk").getByRole("button", { name: "列表", exact: true }).click();
         await window.locator("#growth-desk article").getByText("升级前的问题").waitFor();
       }
     } finally {

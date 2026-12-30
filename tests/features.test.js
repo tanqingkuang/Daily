@@ -885,23 +885,36 @@ const sharedGraph = { nodes: ["a", "b", "s", "x", "y"].map(id => growthNode(id))
   edges: [relation("演进", "a", "b"), relation("演进", "b", "q"), relation("组成", "b", "x"), relation("组成", "s", "x"),
     relation("组成", "s", "y"), relation("对照", "a", "s")] };
 
-test("图谱：共用的节点平时只画到主要归属，高层不因共用在综合结果间连线，可逐层进入", () => {
+test("图谱：只有组成决定层级，共用成员按主要归属汇总外部关系，不产生组成线", () => {
   const { scene } = require("../core/growth-graph");
   const ids = view => view.visible.map(n => n.id).sort().join("");
   const all = scene(sharedGraph, { view: "all", trail: [] });
   assert.equal(ids(all), "abqsxy");
-  assert.deepEqual(graphIds(all.shown), ["对照 a s", "演进 a b", "演进 b q", "组成 b x", "组成 s x"]);
-  assert.deepEqual(graphIds(all.extra), ["组成 s y"]);
+  assert.deepEqual(graphIds(all.shown), ["对照 a s", "演进 a b", "演进 b q"]);
   const chosen = { ...sharedGraph, nodes: sharedGraph.nodes.map(n => n.id === "s" ? { ...n, mainId: "y" } : n) };
-  assert.deepEqual(graphIds(scene(chosen, { view: "all", trail: [] }).extra), ["组成 s x"]);
+  assert.deepEqual(graphIds(scene(chosen, { view: "top" }).shown), ["对照 a y","演进 a x","演进 x q"]);
   const top = scene(sharedGraph, { view: "top", trail: [] });
-  assert.equal(ids(top), "qxy");
-  assert.deepEqual(graphIds(top.shown), ["演进 x q"]);
-  assert.deepEqual([...top.contents.get("x")].sort(), ["a", "b", "s"]);
+  assert.equal(ids(top), "aqxy");
+  assert.deepEqual(graphIds(top.shown), ["对照 a x","演进 a x","演进 x q"]);
+  assert.deepEqual([...top.contents.get("x")].sort(), ["b", "s"]);
   const inside = scene(sharedGraph, { view: "top", trail: ["y"] });
-  assert.equal(ids(inside), "sy");
+  assert.equal(ids(inside), "s");
   const near = scene(sharedGraph, { view: "near", trail: [], near: { id: "q", depth: 1 } });
   assert.equal(ids(near), "bq");
+});
+
+test("图谱：跨层关系合并保留全部来源，进入两级子图仅显示本层节点及内部关系", () => {
+  const { scene } = require("../core/growth-graph");
+  const data = {nodes: ["a","b","c","d","e","f"].map(id => growthNode(id)), edges: [
+    relation("组成","a","c"), relation("组成","b","c"), relation("组成","c","f"), relation("组成","e","f"),
+    relation("演进","a","b"), relation("演进","a","d"), relation("演进","b","d"), relation("相关","b","e")]};
+  const top = scene(data, {view:"top"});
+  assert.deepEqual(graphIds(top.shown), ["演进 f d"]);
+  assert.deepEqual(graphIds(top.shown[0].sources), ["演进 a d","演进 b d"]);
+  const sub = scene(data, {view:"top", trail:["f"]});
+  assert.deepEqual(sub.visible.map(n=>n.id), ["c","e"]);
+  assert.deepEqual(graphIds(sub.shown), ["相关 c e"]);
+  assert.deepEqual(graphIds(scene(data,{view:"top",trail:["f","c"]}).shown), ["演进 a b"]);
 });
 
 test("图谱布局：任意层数、环、特殊编号和两百个节点都不重叠，时间从左到右，结果可重复", () => {

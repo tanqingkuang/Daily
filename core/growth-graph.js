@@ -1,45 +1,34 @@
 const GrowthGraph = (() => {
   const growthApi = typeof module !== 'undefined' && module.exports ? require('./growth') : DailyGrowth;
   const W = 140, H = 44, ROW = 76, COL = 164, LIMIT = 30;
-  const directed = type => type === '演进' || type === '组成';
+  const directed = type => type === '演进';
   const quarter = ({formed}) => formed ? Number(formed.slice(0,4))*4 + (formed.length === 4 ? 1.5 : Number(formed.at(-1))-1) : Infinity;
   const chronological = list => [...list].sort((a,b) => quarter(a) - quarter(b));
 
   function composition(edges) {
-    const parts = new Map();
-    const predecessors = new Map();
-    for (const [type,from,to] of edges) {
-      const index = type === '组成' ? parts : type === '演进' ? predecessors : null;
-      if (!index) continue;
-      if (!index.has(to)) index.set(to,[]);
-      index.get(to).push(from);
-    }
-    const isSummary = id => parts.has(id);
+    const parts = growthApi.incomingIndex(edges,'组成');
     const contents = new Map();
     for (const id of parts.keys()) {
-      const seen = new Set([id]);
-      const pending = [...parts.get(id)];
-      while (pending.length) {
-        const item = pending.pop();
-        if (seen.has(item)) continue;
-        seen.add(item);
-        pending.push(...(parts.get(item) || []));
-        pending.push(...(predecessors.get(item) || []).filter(from => !isSummary(from)));
-      }
-      seen.delete(id);
-      contents.set(id,seen);
+      contents.set(id,growthApi.reachable(parts,id));
     }
     return {parts,contents};
   }
 
-  function uniqueEdges(input) {
-    const seen = new Set();
-    return input.filter(([type,from,to]) => {
+  function projectEdges(edges, representatives) {
+    const groups = new Map();
+    for (const edge of edges) {
+      if (edge.type === '组成') continue;
+      const a = representatives.get(edge.from), b = representatives.get(edge.to);
+      // A relation inside one container is shown only when that container opens.
+      if (!a?.length || !b?.length || a.some(id => b.includes(id))) continue;
+      const type = edge.type, from = a[0], to = b[0];
       const key = JSON.stringify([type,...(directed(type) ? [from,to] : [from,to].sort())]);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+      if (!groups.has(key)) groups.set(key, {type,from,to,sources:[],lifted:false});
+      const group = groups.get(key);
+      group.sources.push(edge);
+      if (edge.from !== from || edge.to !== to) group.lifted = true;
+    }
+    return [...groups.values()];
   }
 
   function neighborhood(growth, id, depth) {
@@ -58,52 +47,40 @@ const GrowthGraph = (() => {
   function scene(growth, {view, trail = [], near}) {
     const {nodes} = growth;
     const byId = new Map(nodes.map(node => [node.id,node]));
-    const edges = uniqueEdges(growth.edges.filter(({from,to}) => byId.has(from) && byId.has(to))
-      .map(({type,from,to,why}) => [type,from,to,why]));
+    const edges = growth.edges.filter(({from,to}) => byId.has(from) && byId.has(to));
     const {parts,contents} = composition(edges);
-    const mainOwner = id => growthApi.mainOwner(growth,id);
-    const valid = trail.findIndex(id => !parts.has(id));
-    if (valid >= 0) trail = trail.slice(0,valid);
-    if (view !== 'near' || !byId.has(near?.id)) near = undefined;
-    const sub = near ? undefined : trail.at(-1);
-    const pool = near ? new Set(neighborhood(growth,near.id,near.depth)) : sub === undefined ? new Set(nodes.map(node => node.id)) : new Set([...contents.get(sub),sub]);
-    if (sub !== undefined) {
-      for (const [type,from,to] of edges) {
-        if (type === '演进' && (from === sub || contents.get(sub).has(from)) && byId.get(to).type === '问题') pool.add(to);
+    const sub = trail.at(-1);
+    let visible = nodes;
+    if (view === 'near' && byId.has(near?.id)) {
+      const ids = new Set(neighborhood(growth,near.id,near.depth));
+      visible = nodes.filter(node => ids.has(node.id));
+    } else if (view !== 'all') {
+      const children = new Set(parts.get(sub));
+      const nested = new Set([...parts.values()].flat());
+      visible = nodes.filter(({id}) => children.size ? children.has(id) : !nested.has(id));
+    }
+
+    const reps = new Map(visible.map(({id}) => [id,[id]]));
+    if (view !== 'all' && view !== 'near') {
+      for (const parent of visible) {
+        for (const id of contents.get(parent.id) ?? []) {
+          if (!reps.has(id)) reps.set(id,[]);
+          if (reps.get(id)[0] !== id) reps.get(id).push(parent.id);
+        }
+      }
+      // Shared members project to their primary visible owner.
+      for (const [id, candidates] of reps) {
+        if (candidates.length < 2) continue;
+        let owner = id;
+        const seen = new Set();
+        while (owner !== undefined && !candidates.includes(owner) && !seen.has(owner)) {
+          seen.add(owner);
+          owner = growthApi.mainOwner(growth,owner);
+        }
+        if (candidates.includes(owner)) reps.set(id,[owner,...candidates.filter(id => id !== owner)]);
       }
     }
-    const retained = new Set([sub,...(parts.get(sub) || [])]);
-    const hidden = new Set();
-    if (view === 'top') {
-      for (const id of pool) {
-        if (!retained.has(id) && [...pool].some(parent => parent !== sub && contents.get(parent)?.has(id) && !contents.get(id)?.has(parent))) hidden.add(id);
-      }
-    }
-    const visible = nodes.filter(node => pool.has(node.id) && !hidden.has(node.id));
-    // 收起来的卡片由哪些看得见的综合结果代表，主要归属排在最前
-    const endpoints = id => {
-      if (!pool.has(id)) return [];
-      if (!hidden.has(id)) return [id];
-      const exposed = [...pool].filter(parent => parent !== sub && !hidden.has(parent) && contents.get(parent)?.has(id));
-      if (!exposed.length) return sub !== undefined && contents.get(sub).has(id) ? [sub] : [];
-      let home = id;
-      for (const seen = new Set(); home !== undefined && !exposed.includes(home) && !seen.has(home); home = mainOwner(home)) seen.add(home);
-      return exposed.includes(home) ? [home,...exposed.filter(parent => parent !== home)] : exposed;
-    };
-    const lifted = new Map([...pool].map(id => [id,endpoints(id)]));
-    // 两端能归到同一张综合结果时，这条线属于它的内部；共用不等于互为组成，不能画成综合结果之间的线
-    const drawn = uniqueEdges(edges.flatMap(([type,from,to,why]) => {
-      const a = lifted.get(from) || [], b = lifted.get(to) || [];
-      return a.length && b.length && !a.some(id => b.includes(id)) ? [[type,a[0],b[0],why]] : [];
-    }));
-    // 每张卡片平时只画一条组成线：当前展开的综合结果优先，其次主要归属；其余选中时才亮出来
-    const targets = new Map();
-    for (const [type,from,to] of drawn) if (type === '组成') targets.set(from,[...(targets.get(from) || []),to]);
-    const main = from => [sub,mainOwner(from)].find(id => targets.get(from).includes(id)) ?? targets.get(from)[0];
-    const secondary = ([type,from,to]) => type === '组成' && to !== main(from);
-    const relation = ([type,from,to,why]) => ({type,from,to,why});
-    return {visible,shown:drawn.filter(edge => !secondary(edge)).map(relation),
-      extra:drawn.filter(secondary).map(relation),contents};
+    return {visible, shown:projectEdges(edges,reps), contents};
   }
 
   function curve([x,y],[u,v],type) {
@@ -111,9 +88,9 @@ const GrowthGraph = (() => {
       const sign = Math.sign(u-x);
       x += sign*W/2;
       u -= sign*W/2;
-      // 无方向的线错开卡片中点，免得和箭头重合；组成线靠近终点再转弯，免得擦过中间的卡片
+      // 无方向的线错开卡片中点，免得和箭头重合
       if (!directed(type)) { y += 12; v += 12; }
-      const mid = type === '组成' ? u-sign*30 : (x+u)/2;
+      const mid = (x+u)/2;
       return [[x,y],[mid,y],[mid,v],[u,v]];
     }
     if (directed(type)) { x += 18; u -= 18; }
@@ -351,28 +328,37 @@ const GrowthGraph = (() => {
 
 
   const kinds = [
-    ['演进','#526b84',''], ['组成','#2f80ed',''],
+    ['演进','#526b84',''], ['跨层','#08786e','9 4 2 4'],
     ['对照','#7954a3','6 4'], ['相关','#647181','2 4']
   ];
   const marker = type => 'growth-arrow-' + kinds.findIndex(kind => kind[0] === type);
   const edgeLine = ([type,color,dash], path, arrow) =>
-    `<path class="growth-edge${type === '组成' ? ' part' : ''}" d="${path}" stroke="${color}" stroke-dasharray="${dash}" ${arrow ? `marker-end="url(#${marker(type)})"` : ''}/>`;
+    `<path class="growth-line" d="${path}" stroke="${color}" stroke-dasharray="${dash}" ${arrow ? `marker-end="url(#${marker(type)})"` : ''}/>`;
   const legend = kinds.map(kind => `<small><svg width="31" height="12" viewBox="0 0 31 12" aria-hidden="true">
     ${edgeLine(kind,'M1 6 H25',false)}${directed(kind[0]) ? `<path d="M23 2 L30 6 L23 10 Z" fill="${kind[1]}"/>` : ''}</svg> ${kind[0]}</small>`).join('');
   const empty = '还没有成长节点。可以在这里新建，也可以在项目复盘里提炼。';
 
-  function create(root, {escape: esc, onSelect, onChange = () => {}, projectName = () => '不属于任何项目'}) {
+  function create(root, {escape: esc, onSelect, onPaint, onChange = () => {}, projectName = () => '不属于任何项目'}) {
     root.innerHTML = `<div class="growth-segment" role="group" aria-label="图谱范围">
       <button data-scope="all">全部铺开</button><button data-scope="top">先看高层</button></div>
-      <nav aria-label="子图路径" hidden></nav><p class="growth-no-relations" hidden>还没有关系。选中一张卡片，点「添加关系」把它们连起来。</p>
+      <nav aria-label="子图路径" hidden></nav><p class="growth-no-relations" title="选择关系后依次点两个节点，或拖到另一个结果上建立组成关系" hidden>暂无节点关系</p>
       <p class="growth-empty" hidden>${empty}</p>
       <div class="growth-scroll"><div class="growth-canvas" aria-label="成长图谱"></div></div>`;
     const scroll = root.querySelector('.growth-scroll'), canvas = root.querySelector('.growth-canvas');
     const nav = root.querySelector('nav');
     let growth, selected, matches, view, trail = [], near, previous, current, byId;
     let painted, lastWidth, lastHeight, frame, pendingReveal, resetScroll;
-    const defs = kinds.filter(([type]) => directed(type)).map(([type,color]) =>
+    const defs = kinds.filter(([type]) => directed(type) || type === '跨层').map(([type,color]) =>
       `<marker id="${marker(type)}" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="${color}"/></marker>`).join('');
+
+    function drawRelation(edge, path) {
+      const kind = kinds.find(([type]) => type === (edge.lifted ? '跨层' : edge.type));
+      const title = edge.sources.map(({type,from,to,why}) =>
+        `${type}：${byId.get(from).title} ${directed(type) ? '→' : '↔'} ${byId.get(to).title}${why ? ' · '+why : ''}`).join('\n');
+      return `<g class="growth-edge${edge.lifted ? ' lifted' : ''}"><title>${esc(title)}</title>
+        ${edgeLine(kind,path,directed(edge.type))}
+        <path d="${path}" fill="none" stroke="transparent" stroke-width="12" pointer-events="stroke"/></g>`;
+    }
 
     function caption(node) {
       const count = growthApi.owners(growth,node.id).length;
@@ -386,18 +372,16 @@ const GrowthGraph = (() => {
     function draw() {
       const width = scroll.clientWidth, height = scroll.clientHeight;
       if (!current || !width || root.closest('[hidden]')) return;
-      const {visible,shown,extra,contents} = current;
+      const {visible,shown,contents} = current;
       if (painted !== current || width !== lastWidth || height !== lastHeight) {
         const focused = canvas.contains(document.activeElement) ? document.activeElement.dataset.node : undefined;
         const left = scroll.scrollLeft, top = scroll.scrollTop;
         const placed = layout(visible,shown,width,height);
-        const edges = [...shown,...extra];
-        canvas.style.width = placed.width+'px';
-        canvas.style.height = placed.height+'px';
+        canvas.style.width = Math.max(width,placed.width)+'px';
+        canvas.style.height = Math.max(height,placed.height)+'px';
         canvas.innerHTML = `<svg width="${placed.width}" height="${placed.height}" aria-hidden="true"><defs>${defs}</defs>
           ${placed.separators.map(y => `<path d="M0 ${y} H${placed.width}" stroke="#edf3f8"/>`).join('')}
-          ${edges.map(({type,from,to},i) => edgeLine(kinds.find(kind => kind[0] === type),
-            placed.paths[i] ?? pathText(curve(placed.positions.get(from),placed.positions.get(to),type)),directed(type))).join('')}</svg>
+          ${shown.map((edge,i) => drawRelation(edge,placed.paths[i])).join('')}</svg>
           <div class="growth-axis">${view === 'top' && !trail.length ? '<small class="growth-note">双击深蓝卡片看它由什么组成</small>' : ''}
           ${placed.marks.map(([x,y,label]) => `<span style="left:${x}px;top:${y}px">${label}</span>`).join('')}</div>
           ${placed.label === undefined ? '' : `<small class="growth-note" style="top:${placed.label}px">还没有连上来路的节点</small>`}
@@ -408,13 +392,14 @@ const GrowthGraph = (() => {
               contents.has(node.id) ? ['summary','综合结果'] : ['result','结果'];
             const description = esc([label,node.title,projectName(node.projectId),
               node.formed ? node.formed.length === 4 ? node.formed+' 年' : node.formed.replace('Q',' Q') : '时间不详',badge].filter(Boolean).join(' · '));
-            return `<button class="growth-node ${kind}" data-node="${esc(node.id)}" style="left:${x-W/2}px;top:${y-H/2}px"
+            return `<button draggable="true" class="growth-node ${kind}" data-node="${esc(node.id)}" style="left:${x-W/2}px;top:${y-H/2}px"
               title="${description}" aria-label="${description}"><strong>${esc(node.title)}</strong>${badge ? `<small>${esc(badge)}</small>` : ''}</button>`;
           }).join('')}`;
         scroll.scrollLeft = resetScroll ? 0 : left;
         scroll.scrollTop = resetScroll ? 0 : top;
         resetScroll = false;
         card(focused)?.focus({preventScroll:true});
+        onPaint();
         painted = current;
         lastWidth = width;
         lastHeight = height;
@@ -424,8 +409,7 @@ const GrowthGraph = (() => {
       if (selected) route.add(selected);
       const nearby = new Set(route);
       if (near && selected === near.id) visible.forEach(node => nearby.add(node.id));
-      const edges = [...shown,...extra];
-      for (const {from,to} of edges) {
+      for (const {from,to} of shown) {
         if (from === selected) nearby.add(to);
         if (to === selected) nearby.add(from);
       }
@@ -436,22 +420,22 @@ const GrowthGraph = (() => {
         button.classList.toggle('dim',id !== near?.id && (selected ? !nearby.has(id) : !passes(id)));
         button.setAttribute('aria-pressed',id === selected);
       }
-      canvas.querySelectorAll('.growth-edge').forEach((path,i) => {
-        const {type,from,to} = edges[i];
+      canvas.querySelectorAll('g.growth-edge').forEach((path,i) => {
+        const {type,from,to} = shown[i];
         const incident = from === selected || to === selected;
         const hot = directed(type) && route.has(from) && route.has(to);
-        path.style.display = i >= shown.length && !incident ? 'none' : '';
         path.classList.toggle('hot',hot);
         path.classList.toggle('dim',selected ? !hot && !incident : !passes(from) || !passes(to));
       });
       if (pendingReveal) {
         const target = card(pendingReveal);
         if (target) {
-          const x = target.offsetLeft, y = target.offsetTop;
+          const scale = Number(canvas.style.zoom) || 1;
+          const x = target.offsetLeft*scale, y = target.offsetTop*scale;
           if (x < scroll.scrollLeft) scroll.scrollLeft = x;
-          else if (x+W > scroll.scrollLeft+width) scroll.scrollLeft = x+W-width;
-          if (y < scroll.scrollTop+68) scroll.scrollTop = Math.max(0,y-76);
-          else if (y+H > scroll.scrollTop+height) scroll.scrollTop = y+H-height;
+          else if (x+W*scale > scroll.scrollLeft+width) scroll.scrollLeft = x+W*scale-width;
+          if (y < scroll.scrollTop+68*scale) scroll.scrollTop = Math.max(0,y-76*scale);
+          else if (y+H*scale > scroll.scrollTop+height) scroll.scrollTop = y+H*scale-height;
         }
         pendingReveal = undefined;
       }
@@ -482,36 +466,57 @@ const GrowthGraph = (() => {
       near = {id,depth:2};
     }
 
-    function ensureVisible(id) {
+    function ensureVisible(id, fromList = false) {
       if (!byId?.has(id)) return;
       if (!current.visible.some(node => node.id === id)) {
-        if (growth.nodes.length > LIMIT) enterNear(id);
-        else {
-          view = 'all';
-          trail = [];
-          near = previous = undefined;
-        }
+        if (!fromList && growth.nodes.length > LIMIT) enterNear(id);
+        else showLevel(id);
         updateScene();
       }
       pendingReveal = id;
+    }
+
+    function parentPath(id) {
+      const path = [];
+      const seen = new Set([id]);
+      for (let parent = growthApi.mainOwner(growth,id); parent && !seen.has(parent); parent = growthApi.mainOwner(growth,parent)) {
+        seen.add(parent);
+        path.unshift(parent);
+      }
+      return path;
+    }
+
+    function showLevel(id) {
+      view = 'top';
+      near = previous = undefined;
+      trail = parentPath(id);
     }
 
     function render(next, options) {
       if (growth !== next) {
         growth = next;
         byId = new Map(growth.nodes.map(node => [node.id,node]));
-        view ??= growth.nodes.length > LIMIT ? 'top' : 'all';
+        view ??= 'top';
         if (near && !byId.has(near.id)) exitNear();
+        if (options.destination && byId.has(options.destination) &&
+            (view !== 'top' || !current?.visible.some(node => node.id === options.destination))) showLevel(options.destination);
         const summaries = new Set(growth.edges.filter(edge => edge.type === '组成').map(edge => edge.to));
-        const trim = path => {
-          const invalid = path.findIndex(id => !byId.has(id) || !summaries.has(id));
-          return invalid < 0 ? path : path.slice(0,invalid);
+        const repair = path => {
+          const last = path.findLast(id => byId.has(id) && summaries.has(id));
+          if (!last) return [];
+          const prefix = path.slice(0,path.indexOf(last)+1);
+          // A shared node can have several valid paths. Keep the user's path while its edges exist.
+          const valid = prefix.every((id,i) => {
+            const parents = growthApi.owners(growth,id);
+            return i ? parents.includes(prefix[i-1]) : !parents.length;
+          });
+          return valid ? prefix : [...parentPath(last),last];
         };
-        trail = trim(trail);
-        if (previous) previous[1] = trim(previous[1]);
+        trail = repair(trail);
+        if (previous) previous[1] = repair(previous[1]);
         updateScene();
       }
-      if (selected !== options.selected && options.selected) ensureVisible(options.selected);
+      if (options.selected && (options.fromList || selected !== options.selected)) ensureVisible(options.selected, options.fromList);
       selected = options.selected;
       matches = options.matches;
       root.querySelectorAll('[data-scope]').forEach(button => button.setAttribute('aria-pressed',button.dataset.scope === view));
@@ -540,13 +545,6 @@ const GrowthGraph = (() => {
       }) : [];
     }
 
-    function reveal(id) {
-      if (!byId?.has(id)) return;
-      ensureVisible(id);
-      render(growth,{selected,matches});
-      onChange();
-    }
-
     function change(id = selected) {
       resetScroll = true;
       pendingReveal = undefined;
@@ -564,6 +562,7 @@ const GrowthGraph = (() => {
       if (around) enterNear(id);
       else {
         if (!current.contents.has(id)) return;
+        if (view !== 'top' || !current.visible.some(node => node.id === id)) showLevel(id);
         const index = trail.indexOf(id);
         trail = index < 0 ? [...trail,id] : trail.slice(0,index+1);
         view = 'top';
@@ -574,10 +573,7 @@ const GrowthGraph = (() => {
 
     root.addEventListener('click',event => {
       const button = event.target.closest('button');
-      if (!button) {
-        if (canvas.contains(event.target) && selected) onSelect('');
-        return;
-      }
+      if (!button) return;
       const {node,scope,back,near: action} = button.dataset;
       if (node !== undefined) {
         if (event.detail < 2) onSelect(node === selected ? '' : node);
@@ -598,7 +594,8 @@ const GrowthGraph = (() => {
     });
     new ResizeObserver(schedule).observe(scroll);
     window.addEventListener('resize',schedule);
-    return {render,open,reveal};
+    return {render,open, visibleIds: () => new Set(current.visible.map(node => node.id)),
+      path: () => view === 'top' ? [...trail] : null};
   }
 
   return {LIMIT,scene,neighborhood,layout,create,legend,empty};
