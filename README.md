@@ -135,6 +135,8 @@ npm test
 
 `npm test` 先运行上述测试，再启动 Electron 验证界面操作。功能用例以用户场景和预期结果为准，例如两项各持续一小时、重叠半小时，预期各计 45 分钟，合计 90 分钟。
 
+默认静默运行：页面正常渲染，测试窗口不显示，最小化和手册聚焦由测试模拟。需要观察操作或验证原生窗口时，macOS 使用 `DAILY_TEST_SHOW=1 npm test`，Windows 命令提示符使用 `set "DAILY_TEST_SHOW=1" && npm test`。
+
 详见[功能测试矩阵](docs/功能测试矩阵.md)。`tests/scenario.js` 只对接核心模块，不模拟页面。业务预期写在测试用例中。
 
 核心模块接口：

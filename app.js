@@ -312,9 +312,10 @@ function createTaskPicker(container, { onChange, getEditTaskId } = {}) {
 
   function refresh() {
     const id = field.value;
-    options = work.taskPickerGroups(getEditTaskId?.()).flatMap(group => [
-      ...(group.id !== null && !work.taskStatus(work.getNode(group.id)) ?
-        [{ id: group.id, label: group.label }] : []),
+    const editing = Boolean(getEditTaskId?.());
+    options = work.taskPickerGroups(editing).flatMap(group => [
+      ...(group.id !== null && (editing || !work.taskStatus(work.getNode(group.id))) ?
+        [{ id: group.id, label: group.label + work.taskStatus(work.getNode(group.id)) }] : []),
       ...group.options.map(option => ({ ...option, label: `${group.label} / ${option.label}` })),
     ]);
     setValue(id, latestRecord(state.records)?.taskId);
@@ -347,8 +348,7 @@ function renderEntryTasks(preferredId) {
   const task = work.getNode(preferredId ?? taskId.value);
   const original = state.records.find((record) => record.id === recordId.value);
   entryPicker.refresh();
-  selectEntryTask((task?.kind === "project" && !work.taskStatus(task)) ||
-    (task?.kind === "task" && (!work.taskStatus(task) || original?.taskId === task.id)) ? task.id : "task-temp");
+  selectEntryTask(["project","task"].includes(task?.kind) && (original || !work.taskStatus(task)) ? task.id : "task-temp");
   renderPlanChips(document.querySelector("#entry-plan-chips"), selectEntryTask);
 }
 
@@ -470,6 +470,8 @@ let timelineTreeData;
 
 function renderTimelineTree() {
   const { byRecord } = timelineTreeData;
+  const history = Boolean(document.querySelector("#entry-form").elements.recordId.value || timelineDragged.length);
+  const visibleBranch = node => history || !node.archived;
   const search = document.querySelector("#timeline-tree-search").value.trim().toLowerCase();
   const totals = new Map();
   let floatingMinutes = 0;
@@ -478,13 +480,13 @@ function renderTimelineTree() {
     if (path.length === 1) floatingMinutes += minutes;
     for (const node of path) totals.set(node.id, (totals.get(node.id) ?? 0) + minutes);
   }
-  const visible = (node) => node?.kind === "task" && !work.taskStatus(node);
+  const visible = (node) => node?.kind === "task" && (history || !work.taskStatus(node));
   const duration = (minutes) => minutes ? formatReportDuration(minutes) : "—";
   const matches = (name) => name.toLowerCase().includes(search);
   const selectedTask = document.querySelector("#entry-form").elements.taskId.value;
   const taskRow = (task, name = displayName(task)) =>
     `<button type="button" class="timeline-tree-row" ${name !== displayName(task) ? `title="${escapeHtml(pathLabel(task.id))}"` : ""} data-task-id="${escapeHtml(task.id)}" aria-pressed="${task.id === selectedTask}">
-      <span>${escapeHtml(name)}</span><span data-duration>${duration(totals.get(task.id))}</span>
+      <span>${escapeHtml(name + work.taskStatus(task))}</span><span data-duration>${duration(totals.get(task.id))}</span>
     </button>`;
   const branch = (id, kind, name, minutes, children) => {
     const open = Boolean(search) || (timelineBranches.get(id) ?? (kind !== "project"));
@@ -496,22 +498,22 @@ function renderTimelineTree() {
   };
   function projectBranch(project, ancestorMatches) {
     const parentMatches = ancestorMatches || matches(project.name);
-    const children = nodeChildren("project", project.id).filter(node => !node.archived)
+    const children = nodeChildren("project", project.id).filter(visibleBranch)
       .map(node => projectBranch(node, parentMatches)).join("") +
       nodeChildren("task", project.id).filter(visible)
         .filter(task => parentMatches || matches(displayName(task))).map(task => taskRow(task)).join("");
     return children || parentMatches
-      ? branch(project.id, "project", project.name, totals.get(project.id), children) : "";
+      ? branch(project.id, "project", project.name + work.taskStatus(project), totals.get(project.id), children) : "";
   }
-  const directions = nodeChildren("direction", null).filter(node => !node.archived).map(direction => {
-    const projects = nodeChildren("project", direction.id).filter(node => !node.archived)
+  const directions = nodeChildren("direction", null).filter(visibleBranch).map(direction => {
+    const projects = nodeChildren("project", direction.id).filter(visibleBranch)
       .map(project => projectBranch(project, matches(direction.name))).join("");
     return projects || matches(direction.name)
-      ? branch(direction.id, "direction", direction.name, totals.get(direction.id), projects) : "";
+      ? branch(direction.id, "direction", direction.name + work.taskStatus(direction), totals.get(direction.id), projects) : "";
   }).join("");
   const floating = nodeChildren("task", null).filter(visible)
     .filter((task) => matches("未整理") || matches(displayName(task))).map((task) => taskRow(task)).join("");
-  const planned = work.plannedTasks(todayString()).filter(visible)
+  const planned = work.plannedTasks(todayString()).filter(task => !work.taskStatus(task))
     .filter((task) => task.id !== "task-temp").map((task) => {
       return matches(pathLabel(task.id)) ? taskRow(task, shortPath(labelPath(task.id))) : "";
     }).join("");
@@ -577,10 +579,13 @@ function bindTimelineBranches(rows, search) {
     const summary = event.target.closest("summary");
     if (!summary) return;
     const branch = summary.parentElement;
+    const branchId = branch.dataset.treeId;
     const toggle = () => {
-      if (!branch.isConnected) return;
-      branch.open = !branch.open;
-      if (!search.value.trim()) timelineBranches.set(branch.dataset.treeId, branch.open);
+      // 等待双击期间进入时间片编辑会重绘工作树，按原项目找回当前行。
+      const current = branch.isConnected ? branch : rows.querySelector(`[data-tree-id="${CSS.escape(branchId)}"]`);
+      if (!current) return;
+      current.open = !current.open;
+      if (!search.value.trim()) timelineBranches.set(branchId, current.open);
     };
     event.preventDefault();
     if (!summary.dataset.projectId || !event.detail || !event.target.closest("summary > span:first-child")) {
@@ -626,6 +631,7 @@ function bindRecordSelection(list) {
     timelineDragged = timelineTreeData.records.filter((record) => ids.includes(record.id));
     event.dataTransfer.setData(timelineDragType, JSON.stringify(timelineDragged.map((record) => record.id)));
     event.dataTransfer.effectAllowed = "move";
+    if (!document.querySelector("#entry-form").elements.recordId.value) renderTimelineTree();
   };
 }
 
@@ -671,7 +677,11 @@ function bindTimelineDrop(list, rows, search) {
     }
     hovered = null;
   }
-  list.ondragend = () => { timelineDragged = []; clearHover(); };
+  list.ondragend = () => {
+    timelineDragged = [];
+    clearHover();
+    if (!document.querySelector("#entry-form").elements.recordId.value) renderTimelineTree();
+  };
   rows.ondragover = (event) => {
     if (saving || loading || !timelineDragged.length || !event.dataTransfer.types.includes(timelineDragType)) return;
     const row = event.target.closest(".timeline-tree-row");
@@ -1151,6 +1161,7 @@ function entryModified() {
 
 function resetEntryForm(defaultStart) {
   const form = document.querySelector("#entry-form");
+  const wasEditing = Boolean(form.elements.recordId.value);
   form.reset();
   setEntryNextDay(false);
   form.elements.recordId.value = "";
@@ -1163,6 +1174,7 @@ function resetEntryForm(defaultStart) {
   document.querySelector(".calendar-editing")?.classList.remove("calendar-editing");
   entryBaseline = entrySnapshot();
   entryAutoEnd = true;
+  if (wasEditing && timelineTreeData) renderTimelineTree();
 }
 
 function setEntryNextDay(active) {
@@ -1187,6 +1199,7 @@ function editRecord(id) {
   if (!record) return;
   document.querySelector("#entry-form").elements.recordId.value = id;
   fillForm(record);
+  if (timelineTreeData) renderTimelineTree();
   document.querySelector("#entry-title").textContent = "编辑时间片";
   document.querySelector("#entry-delete").disabled = record.date < todayString();
   switchView("timeline");
@@ -1972,20 +1985,11 @@ function bindTreeEditing(map, editTask) {
 }
 
 async function deleteTreeNode(node) {
-  if (node.review || state.growth.nodes.some(entry => entry.projectId === node.id)) {
-    await showMessage("此项目已有复盘内容或成长节点，请归档保留。");
-    return;
-  }
-  const children = state.nodes.filter(entry => entry.parentId === node.id);
-  const ids = new Set([node.id, ...children.map(child => child.id)]);
-  if (children.some(child => !work.isMiscTask(child)) ||
-      state.records.some(record => ids.has(record.taskId))) {
-    await showMessage("此节点还有子节点或时间片，无法删除。");
-    return;
-  }
+  const { changes, error } = work.deleteNode(node.id);
+  if (error) return showMessage(error);
   const draft = projectDesk.hasDraft(node.id);
   const confirmation = draft ? "此项目有未保存的复盘草稿。确认放弃草稿并删除项目？" : "确认删除这个节点？";
-  if (await saveNodes(state.nodes.filter(entry => !ids.has(entry.id)), { confirmation, label: "删除工作树节点" }) && draft)
+  if (await saveWorkChanges(changes, { confirmation, label: "删除工作树节点" }) && draft)
     projectDesk.discardDraft(node.id);
 }
 
@@ -2003,7 +2007,7 @@ async function confirmTaskMerge(source, target) {
 function chooseMergeTarget(source) {
   const dialog = document.querySelector("#merge-dialog");
   const select = dialog.querySelector("select");
-  select.innerHTML = work.taskPickerGroups().map(project => {
+  select.innerHTML = work.taskPickerGroups(true).map(project => {
     const options = project.options.filter(({ id }) => work.canMergeTask(source, work.getNode(id)));
     return options.length ? `<optgroup label="${escapeHtml(project.label)}">
       ${options.map(({ id, label }) => `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join("")}
@@ -2424,11 +2428,14 @@ async function refreshFromStorage() {
     }
     const { deferCarryOver, invalidBookings, ...data } = loaded;
     const editId = !isMini && document.querySelector("#entry-form").elements.recordId.value;
+    const pristine = !isMini && hasLoaded && !editId && !entryModified();
     const changed = editId && JSON.stringify(state.records.find(r => r.id === editId)) !==
       JSON.stringify(data.records.find(r => r.id === editId));
     replaceState(data);
     if (changed) resetEntryForm();
     showLoadedState(shell);
+    // A merged/archived default task can disappear while the empty form is open.
+    if (pristine && !pendingRecordId) entryBaseline.taskId = entrySnapshot().taskId;
     const warning = invalidBookings?.join("、");
     if (!deferCarryOver && warning && warning !== lastBookingWarning) {
       lastBookingWarning = warning;

@@ -352,18 +352,25 @@
 
     <dialog id="assistant" aria-label="AI 辅助复盘">
       <header><strong>AI 辅助复盘</strong><button class="text-button" data-action="close" aria-label="关闭">×</button></header>
-      <label><input type="checkbox"> 开启本机 MCP 连接</label>
+      <div class="assistant-line">
+        <label><input type="checkbox" name="enabled"> 开启本机 MCP 连接</label>
+        <button class="text-button" data-action="reset">重置密钥</button>
+      </div>
       <small></small>
-      <p>授权客户端可读取所有工作资料、写入复盘。仅向可信客户端提供密钥。</p>
+      <p>授权客户端可读取全部工作资料，管理工作树、规划和复盘。时间片仅可调整归属。请勿分享密钥。</p>
+      <div class="assistant-line codex-line">
+        <div><strong>Codex</strong><div data-codex></div></div>
+        <button class="primary-button" data-action="install">一键配置 Codex</button>
+      </div>
       <label>个人偏好（可选）<textarea rows="3" maxlength="4000"></textarea></label>
       <div class="modal-actions">
-        <button class="secondary-button" data-copy="codex">复制 Codex 配置</button>
-        <button class="secondary-button" data-copy="generic">复制 MCP 配置</button>
-        <button class="secondary-button" data-action="export">导出 Skill</button>
+        <button class="text-button" data-copy="generic">复制通用 MCP 配置</button>
+        <button class="text-button" data-action="export">导出 Skill</button>
         <button class="primary-button" data-action="save">保存设置</button>
       </div>
-      <label>复盘备份<select aria-label="复盘备份"></select></label>
-      <div class="modal-actions"><output role="status"></output><button class="secondary-button" data-action="restore">恢复复盘</button></div>
+      <div class="assistant-backup"><select aria-label="复盘备份"></select><button class="secondary-button" data-action="restore">恢复复盘</button></div>
+      <div class="assistant-backup"><select aria-label="整理备份"></select><button class="secondary-button" data-action="restoreWork">撤回整理</button></div>
+      <output role="status"></output>
     </dialog>
     <dialog id="message-dialog" aria-labelledby="message-text">
       <p id="message-text"></p>

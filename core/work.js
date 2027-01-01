@@ -78,7 +78,7 @@ const DailyWork = (() => {
     return (names.length <= 3 ? names : [names[0], "…", ...names.slice(-2)]).join(" / ");
   }
 
-  function taskPickerGroups(state, { nodePath, taskStatus, projectOrder }, editTaskId) {
+  function taskPickerGroups(state, { nodePath, taskStatus, projectOrder }, includeHistory) {
     const taskTimes = new Map();
     for (const record of state.records) {
       const time = recordEndDate(record) + record.end;
@@ -90,13 +90,13 @@ const DailyWork = (() => {
     for (const task of state.nodes) {
       if (task.kind !== "task") continue;
       const status = taskStatus(task);
-      if (status && task.id !== editTaskId) continue;
+      if (status && !includeHistory) continue;
       const name = displayName(task);
       projects.get(task.parentId)?.options.push({ id: task.id, label: name + status, name, order: task.order });
     }
     for (const { options } of projects.values()) options.sort((a, b) =>
       (taskTimes.get(b.id) ?? "").localeCompare(taskTimes.get(a.id) ?? "") || a.order - b.order);
-    return [...projects.values()].filter(group => group.options.length || (group.id !== null && !taskStatus(nodePath(group.id).at(-1))));
+    return [...projects.values()].filter(group => group.options.length || (group.id !== null && (includeHistory || !taskStatus(nodePath(group.id).at(-1)))));
   }
 
   function createPlanner(state, { getNode, archivedAncestor, taskStatus, projectOrder }) {
@@ -217,25 +217,49 @@ const DailyWork = (() => {
     return changes;
   }
 
-  function canMergeTask({ taskStatus }, source, target) {
-    return source?.kind === "task" && !isSystemTask(source) &&
-      target?.kind === "task" && source.id !== target.id && !taskStatus(target);
+  function deleteNode(state, tree, id) {
+    const node = tree.getNode(id);
+    if (!node || isSystemTask(node)) return { error: "节点不存在或为系统项，无法删除。" };
+    if (node.review || state.growth.nodes.some(entry => entry.projectId === id)) {
+      return { error: "此项目已有复盘内容或成长节点，请归档保留。" };
+    }
+    const children = state.nodes.filter(child => child.parentId === id);
+    const ids = new Set([id, ...children.map(child => child.id)]);
+    if (children.some(child => !tree.isMiscTask(child)) ||
+        state.records.some(record => ids.has(record.taskId))) {
+      return { error: "此节点还有子节点或时间片，无法删除。" };
+    }
+    const keys = new Set([...ids].map(key => "task:" + key));
+    if (state.nodes.some(n => n.review?.marks?.some(([key]) => keys.has(key)))) {
+      return { error: "此工作项仍是复盘依据，无法删除。" };
+    }
+    return { changes: {
+      nodes: state.nodes.filter(n => !ids.has(n.id)),
+      plans: Object.fromEntries(Object.entries(state.plans).map(([date, tasks]) =>
+        [date, tasks.filter(taskId => !ids.has(taskId))])),
+    } };
   }
 
-  function mergeTask(state, source, target) {
-    if (!canMergeTask(createTree(state), source, target)) return { error: "请选择可合并的工作项。" };
+  function canMergeTask(source, target) {
+    return source?.kind === "task" && !isSystemTask(source) &&
+      target?.kind === "task" && source.id !== target.id;
+  }
+
+  function mergeTask(state, source, target, {preserveNotes = false} = {}) {
+    if (!canMergeTask(source, target)) return { error: "请选择可合并的工作项。" };
     const type = taskType(target);
+    const transferPlan = type === "todo" && !createTree(state).taskStatus(target);
     const records = state.records.map(record => {
       if (record.taskId !== source.id) return record;
       const moved = {
         ...record, taskId: target.id, taskType: type,
-        note: record.note ? `${source.name}；${record.note}` : source.name,
+        ...(!preserveNotes && {note:record.note ? `${source.name}；${record.note}` : source.name}),
       };
       delete moved.bookingId;
       return moved;
     });
     const plans = Object.fromEntries(Object.entries(state.plans).map(([date, ids]) => [
-      date, [...new Set(ids.flatMap(id => id !== source.id ? [id] : type === "todo" ? [target.id] : []))],
+      date, [...new Set(ids.flatMap(id => id !== source.id ? [id] : transferPlan ? [target.id] : []))],
     ]));
     return { changes: { records, plans, nodes: state.nodes.filter(node => node.id !== source.id) } };
   }
@@ -250,8 +274,7 @@ const DailyWork = (() => {
 
   function canRecord(task, project, original, taskStatus) {
     if (task?.kind !== "task") return false;
-    if (project) return !taskStatus(project);
-    return !taskStatus(task) || task.id === original?.taskId;
+    return Boolean(original) || !taskStatus(project ?? task);
   }
 
   function prepareRecord(state, { getNode, projectMiscTask, taskStatus }, input, quick) {
@@ -295,9 +318,10 @@ const DailyWork = (() => {
 
     return {
       ...tree, ...createPlanner(state, tree), saveRecord,
-      taskPickerGroups: id => taskPickerGroups(state, tree, id),
-      canMergeTask: (source, target) => canMergeTask(tree, source, target),
-      mergeTask: (source, target) => mergeTask(state, source, target),
+      taskPickerGroups: includeHistory => taskPickerGroups(state, tree, includeHistory),
+      canMergeTask,
+      deleteNode: id => deleteNode(state, tree, id),
+      mergeTask: (source, target, options) => mergeTask(state, source, target, options),
       editTask: (node, fields, today) => editTask(state, tree.getNode, node, fields, today),
       completion: (node, done, now) => tree.archivedAncestor(node) ? null : completion(state, node, done, now),
     };

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { _electron } = require("playwright");
+const entryPoint = require("./electron-entry");
 const { TEMP_TASK } = require("../migrate");
 const { todayString, shiftDate } = require("../core/time");
 
@@ -23,7 +24,7 @@ let app, page, block, project;
 before(async () => {
   fs.writeFileSync(file, JSON.stringify(data));
   app = await _electron.launch({
-    args: ["--user-data-dir=" + path.join(dir, "profile"), "."],
+    args: ["--user-data-dir=" + path.join(dir, "profile"), ...entryPoint],
     env: { ...process.env, DATA_FILE: file, PORTABLE_EXECUTABLE_DIR: dir, WINDOW_STATE_FILE: path.join(dir, "window.json") },
   });
   page = await app.firstWindow();
@@ -339,12 +340,12 @@ test("检视回归 P2-03：隐藏草稿不锁死空项目，取消后仍可选�
   await page.waitForFunction(()=>!state.nodes.some(n=>n.id==="p"));
 });
 
-async function isolatedDesktop(t,auto=false) {
+async function isolatedDesktop(t,auto=false,fixture=data) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"daily-audit-"));
   fs.mkdirSync(path.join(root,"Data"));
   if (auto) fs.writeFileSync(path.join(root,"Data","config.json"),JSON.stringify({startup:"full"}));
-  else fs.writeFileSync(path.join(root,"daily-data.json"),JSON.stringify(data));
-  const instance=await _electron.launch({args:["--user-data-dir="+path.join(root,"profile"),".",...(auto?["--autostart"]:[])],
+  else fs.writeFileSync(path.join(root,"daily-data.json"),JSON.stringify(fixture));
+  const instance=await _electron.launch({args:["--user-data-dir="+path.join(root,"profile"),...entryPoint,...(auto?["--autostart"]:[])],
     env:{...process.env,DATA_FILE:"",PORTABLE_EXECUTABLE_DIR:root,WINDOW_STATE_FILE:path.join(root,"device.json")}});
   t.after(async()=>{await instance.close();fs.rmSync(root,{recursive:true,force:true});});
   const win=await instance.firstWindow();
@@ -399,7 +400,7 @@ test("桌面分片：确认后备份旧文件、分离复盘和配置、重启�
   fixture.records[0].date="2025-03-31";
   const source = JSON.stringify(fixture);
   fs.writeFileSync(legacy,source);
-  const launch = () => _electron.launch({args:["--user-data-dir="+path.join(root,"profile"),"."],
+  const launch = () => _electron.launch({args:["--user-data-dir="+path.join(root,"profile"),...entryPoint],
     env:{...process.env,DATA_FILE:"",PORTABLE_EXECUTABLE_DIR:root,WINDOW_STATE_FILE:path.join(root,"local","device-config.json")}});
   const json = name=>JSON.parse(fs.readFileSync(path.join(root,"Data",name)));
   let instance = await launch();
@@ -2022,8 +2023,12 @@ test("回退保护：用户手册聚焦时业务撤销禁用", async () => {
   const manual = await created;
   try {
     await manual.locator("h1").waitFor();
-    await manual.bringToFront();
-    await manual.waitForFunction(() => document.hasFocus(), null, {timeout:3000});
+    if (entryPoint.length === 1) {
+      await manual.bringToFront();
+      await manual.waitForFunction(() => document.hasFocus(), null, {timeout:3000});
+    } else {
+      await (await app.browserWindow(manual)).evaluate(win => win.emit("focus"));
+    }
     assert.equal(await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
       .find(i => i.label === "编辑").submenu.items[0].enabled), false);
   } finally { await manual.close(); }
@@ -2268,7 +2273,7 @@ test("AI 复盘：设置开启、标准客户端读写、刷新、撤销、恢�
     .submenu.items.find(i=>i.label==="AI 辅助复盘").click());
   await open();
   await win.waitForSelector("#assistant:not([inert]) small:text('已关闭')");
-  await win.check("#assistant input");
+  await win.check("#assistant [name=enabled]");
   await win.fill("#assistant textarea","一次一个问题");
   await win.click("#assistant [data-action=save]");
   await win.waitForSelector("#assistant small:text('127.0.0.1')");
@@ -2301,8 +2306,148 @@ test("AI 复盘：设置开启、标准客户端读写、刷新、撤销、恢�
   await win.click("#assistant [data-action=restore]");
   await win.waitForFunction(()=>state.growth.nodes.length===0 && !loading);
   assert.equal(read().length,0);
-  await win.uncheck("#assistant input");
+  await win.uncheck("#assistant [name=enabled]");
   await win.click("#assistant [data-action=save]");
   await win.waitForSelector("#assistant small:text('已关闭')");
   await assert.rejects(client.listTools());
+});
+
+test("AI 工作整理：单开关、拒绝未确认及越权、合并、撤销与备份恢复",async t=>{
+  const fixture = structuredClone(data);
+  fixture.nodes.push({ ...data.nodes[2], id: "empty", name: "已清空" },
+    { ...data.nodes[3], id: "misc", parentId: "empty", name: "零碎工作", systemRole: "misc", taskType: "standing" });
+  const {win,instance,root}=await isolatedDesktop(t,false,fixture);
+  await win.click("#message-dialog [value=ok]");
+  await win.waitForSelector(".app-shell:not([inert])");
+  const open=()=>instance.evaluate(({Menu})=>Menu.getApplicationMenu().items.find(i=>i.label==="设置")
+    .submenu.items.find(i=>i.label==="AI 辅助复盘").click());
+  await open();
+  await win.waitForSelector("#assistant:not([inert]) small:text('已关闭')");
+  assert.equal(await win.locator("#assistant input").count(),1);
+  await win.check("#assistant input");
+  await win.click("#assistant [data-action=save]");
+  await win.waitForSelector("#assistant small:text('127.0.0.1')");
+  await win.click("#assistant [data-action=close]");
+  const cfg=JSON.parse(fs.readFileSync(path.join(root,"review-assistant.json"),"utf8"));
+  const {Client}=require("@modelcontextprotocol/sdk/client/index.js");
+  const {StreamableHTTPClientTransport}=require("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const client=new Client({name:"test",version:"1"});
+  await client.connect(new StreamableHTTPClientTransport(new URL("http://127.0.0.1:"+cfg.port+"/mcp"),
+    {requestInit:{headers:{Authorization:"Bearer "+cfg.token}}}));
+  t.after(()=>client.close());
+  const read=async view=>JSON.parse((await client.callTool({name:"daily_read",arguments:{view}})).content[0].text);
+  const {revision}=await read("overview");
+  const batch={revision,summary:"合并重复项",actions:[{op:"merge",from:"beta",to:"alpha"}]};
+  const send=args=>client.callTool({name:"daily_organize",arguments:args});
+  assert.ok((await send(batch)).isError);
+  assert.ok((await send({...batch,confirmed:true,actions:[{...batch.actions[0],note:"修改"}]})).isError);
+  const write=()=>send({...batch,confirmed:true});
+  const result=await write();
+  assert.ok(!result.isError,result.content[0].text);
+  await win.waitForFunction(()=>!loading && state.records[0].taskId==="alpha");
+  const record=(await read("records")).rows[0];
+  assert.equal(record.note,"");
+  assert.equal(record.content,"会议");
+  assert.ok((await write()).isError);
+  await win.evaluate(()=>dailyWorkStorage.move("undo"));
+  assert.equal((await read("records")).rows[0].taskId,"beta");
+  await win.evaluate(()=>dailyWorkStorage.move("redo"));
+  await open();
+  await win.waitForSelector("#assistant [data-action=restoreWork]:enabled");
+  await instance.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+  await win.click("#assistant [data-action=restoreWork]");
+  await win.waitForSelector("#assistant:not([inert])");
+  assert.equal(await win.locator("#assistant output").textContent(),"");
+  await win.waitForFunction(()=>!loading && state.records[0].taskId==="beta");
+  assert.ok((await read("tasks")).rows.some(n=>n.id==="beta"));
+  await win.click("#assistant [data-action=close]");
+  const assignTo = taskId => ({ op: "assign", taskId, recordIds: ["r"] });
+  const moved = await send({ revision: (await read("overview")).revision, confirmed: true,
+    summary: "迁回项目的零碎工作", actions: [assignTo("misc")] });
+  assert.ok(!moved.isError, moved.content[0].text);
+  await win.waitForFunction(() => !loading && state.records[0].taskId === "misc");
+  const deletion = await send({ revision: (await read("overview")).revision, confirmed: true,
+    summary: "迁出并删除空项目", actions: [assignTo("beta"), { op: "delete", id: "empty" }] });
+  assert.ok(!deletion.isError, deletion.content[0].text);
+  await win.waitForFunction(() => !loading && !state.nodes.some(n => ["empty", "misc"].includes(n.id)));
+  await win.keyboard.press(modifier + "+z");
+  await win.waitForFunction(() => state.nodes.some(n => n.id === "empty") &&
+    state.nodes.some(n => n.id === "misc" && n.parentId === "empty"));
+  assert.equal((await read("records")).rows[0].taskId, "misc");
+});
+
+test("一键配置 Codex：取消不写入，确认一次完成开启、注册、安装，重置后可修复",async t=>{
+  const {win,instance,root}=await isolatedDesktop(t,true);
+  await win.waitForSelector(".app-shell:not([inert])");
+  const config=path.join(root,".codex","config.toml");
+  const skill=path.join(root,".agents","skills","daily-review","SKILL.md");
+  await instance.evaluate(({Menu,dialog})=>{
+    dialog.showMessageBox=async()=>({response:0});
+    Menu.getApplicationMenu().items.find(i=>i.label==="设置").submenu.items.find(i=>i.label==="AI 辅助复盘").click();
+  });
+  const click=async key=>{
+    await win.click("#assistant:not([inert]) [data-action="+key+"]");
+    await win.waitForSelector("#assistant:not([inert])");
+  };
+  await click("install");
+  assert.ok(!fs.existsSync(config) && !fs.existsSync(skill));
+  await instance.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1});});
+  await click("install");
+  assert.match(await win.locator("#assistant output").textContent(),/已配置连接/);
+  assert.ok(await win.locator("#assistant input").isChecked());
+  const before=fs.readFileSync(config,"utf8");
+  assert.equal(fs.readFileSync(skill,"utf8"),fs.readFileSync("daily-review/SKILL.md","utf8"));
+  await click("reset");
+  assert.match(await win.locator("#assistant [data-codex]").textContent(),/待配置/);
+  await click("install");
+  const after=fs.readFileSync(config,"utf8");
+  assert.ok(before!==after);
+  assert.equal(after.split("[mcp_servers.daily]").length,2);
+  assert.match(await win.locator("#assistant [data-codex]").textContent(),/连接已配置/);
+});
+
+test("时间片编辑可迁入已完成工作，新增仍隐藏；工作树允许合并到该目标", async()=>{
+  const fixture=structuredClone(data);
+  const completedAt="2026-12-28T10:00:00Z";
+  Object.assign(fixture.nodes.find(n=>n.id==="alpha"),{done:true,completedAt});
+  await page.evaluate(input=>dailyWorkStorage.saveState(input),fixture);
+  await page.reload();
+  await page.click('.nav-item[data-view="timeline"]');
+  const target=page.locator('#timeline-tree-rows [data-task-id="alpha"]');
+  await block.waitFor();
+  assert.equal(await target.count(),0);
+  await block.click();
+  await project.click();
+  assert.equal(await target.count(),1);
+  await target.click();
+  await page.click('#entry-form [type=submit]');
+  await page.waitForFunction(()=>state.records[0].taskId==="alpha");
+  assert.equal(await target.count(),0);
+  await requestMerge();
+  await page.click('#message-dialog [value="ok"]');
+  await page.waitForFunction(()=>!state.nodes.some(n=>n.id==="beta"));
+  const saved=JSON.parse(fs.readFileSync(file));
+  assert.equal(saved.nodes.find(n=>n.id==="alpha").completedAt,completedAt);
+  assert.deepEqual(saved.plans,fixture.plans);
+});
+
+test("拖拽已有时间片可迁入归档项目，结束拖拽后恢复新增范围", async () => {
+  const fixture = structuredClone(data);
+  fixture.nodes.find(n => n.id === "p").archived = true;
+  await page.evaluate(input => dailyWorkStorage.saveState(input), fixture);
+  await page.reload();
+  await page.click('.nav-item[data-view="timeline"]');
+  await block.waitFor();
+  assert.equal(await project.count(), 0);
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+  await block.dispatchEvent("dragstart", { dataTransfer });
+  await project.dispatchEvent("dragover", { dataTransfer });
+  const target = page.locator('#timeline-tree-rows [data-task-id="alpha"]');
+  await target.waitFor();
+  await target.dispatchEvent("drop", { dataTransfer });
+  await block.dispatchEvent("dragend", { dataTransfer });
+  await dataTransfer.dispose();
+  await page.waitForFunction(() => state.records[0].taskId === "alpha");
+  assert.equal(await project.count(), 0);
+  assert.equal(await page.evaluate(() => state.nodes.find(n => n.id === "p").archived), true);
 });

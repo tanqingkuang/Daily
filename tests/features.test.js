@@ -279,7 +279,7 @@ test("合并到日程后，完成日程仍会补记预约时间片", () => {
     bookingId: target.bookingId, content: target.name, note: "" });
 });
 
-test("合并拒绝系统源、自身、已完成及已归档目标，允许系统目标", () => {
+test("合并拒绝系统源和自身，允许已完成、归档和系统目标", () => {
   const source = { kind: "task", id: "source" };
   const fixed = { kind: "task", id: "fixed", fixed: true };
   const misc = { kind: "task", id: "misc", systemRole: "misc" };
@@ -290,7 +290,8 @@ test("合并拒绝系统源、自身、已完成及已归档目标，允许系�
     assert.ok(work.mergeTask(system, source).error);
     assert.ok(work.mergeTask(source, system).changes);
   }
-  for (const target of [source, done, archived]) assert.ok(work.mergeTask(source, target).error);
+  assert.ok(work.mergeTask(source, source).error);
+  for (const target of [done, archived]) assert.ok(work.mergeTask(source, target).changes);
 });
 
 function entry(start, end, date = day, endNextDay = false) {
@@ -448,13 +449,13 @@ test("仅预约未执行的会议不产生工时或报表明细", () => {
   assert.doesNotMatch(daily.report(), /电话|评审/);
 });
 
-test("新增不列已完成或归档项；编辑旧记录时只恢复其原工作项", () => {
+test("新增不列已完成或归档项；编辑旧记录时可以改投其他已结束项", () => {
   const daily = scenario({ nodes });
   assert.ok(daily.choices().includes("写方案"));
   assert.ok(!daily.choices().includes("交稿"));
   assert.ok(!daily.choices().includes("旧项目任务"));
   assert.ok(daily.choices("hidden").includes("旧项目任务"));
-  assert.ok(!daily.choices("hidden").includes("交稿"));
+  assert.ok(daily.choices("hidden").includes("交稿"));
   assert.ok(daily.choices("done").includes("交稿"));
 });
 
@@ -940,4 +941,16 @@ test("图谱布局：任意层数、环、特殊编号和两百个节点都不�
   const first = arrange({ nodes, edges });
   assert.deepEqual([...arrange({ nodes, edges }).positions], [...first.positions]);
   arrange({ nodes, edges }, { view: "top", trail: [] });
+});
+
+test("普通和快速录入均不能向已完成或上级归档的工作项新增记录", async () => {
+  const work = create({ nodes, records: [], plans: {} });
+  for (const taskId of ["done", "hidden"]) {
+    assert.ok(work.getNode(taskId));
+    for (const quick of [true, false]) {
+      const input = { taskId, date: day, start: "09:00", end: "10:00", content: "新记录", note: "" };
+      const result = await work.saveRecord(input, quick, () => assert.fail("不应写入"));
+      assert.match(result.error, /可用的工作项/);
+    }
+  }
 });

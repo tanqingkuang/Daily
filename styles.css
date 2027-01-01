@@ -1878,3 +1878,9 @@ button.timeline-tree-row[aria-pressed="true"] {
 #assistant .modal-actions { flex-wrap:wrap; }
 #assistant output { flex:1; overflow-wrap:anywhere; }
 #assistant small, #assistant p { color:var(--muted); }
+#assistant .assistant-line { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+#assistant .codex-line { padding:12px 0; border-block:1px solid var(--line); }
+#assistant [data-codex] { font-size:13px; margin-top:4px; }
+#assistant .text-button { margin:0; }
+#assistant .assistant-backup { display:flex; align-items:center; gap:16px; margin:14px 0; }
+#assistant .assistant-backup select { min-width:0; margin:0; flex:1; }

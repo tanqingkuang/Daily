@@ -1,4 +1,6 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, screen, Tray } = require("electron");
+const { app, dialog, ipcMain, Menu, screen, Tray } = require("electron");
+const quietTest = !app.isPackaged && process.argv.includes("--daily-quiet-test");
+const { BrowserWindow } = quietTest ? require("./tests/quiet-electron") : require("electron");
 const { mkdirSync, readFileSync, writeFileSync } = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
@@ -500,9 +502,10 @@ const reviews = require("./core/review-transactions").transactions({
     if (!partitions || !fullStateReady) throw Error("请先打开应用并完成数据升级");
     return businessState(await readState(false));
   },
-  dirty:async(lock=false)=> !fullWindow || fullWindow.isDestroyed() || fullWindow.webContents.executeJavaScript(
+  dirty:async(lock=false,work=false)=> !fullWindow || fullWindow.isDestroyed() || fullWindow.webContents.executeJavaScript(
     `(() => {
       if (loading || projectDesk.hasAnyDraft() || document.querySelector(":is(#growth-desk,#project-desk) dialog[open]")) return true;
+      if (${work} && (saving || entryModified() || document.querySelector("dialog[open]:not(#assistant), .tree-name-input"))) return true;
       if (${lock}) document.body.inert = true;
       return false;
     })()`
@@ -517,13 +520,32 @@ const reviews = require("./core/review-transactions").transactions({
   }
 });
 
+const isolatedHome = process.env.WINDOW_STATE_FILE && path.dirname(windowStateFile());
+const home = isolatedHome || app.getPath("home");
+const codexDir = (!isolatedHome && process.env.CODEX_HOME) || path.join(home,".codex");
+const codexPaths = {
+  config:path.join(codexDir,"config.toml"),
+  skill:path.join(home,".agents","skills","daily-review","SKILL.md"),
+  source:path.join(__dirname,"daily-review","SKILL.md")
+};
 const assistant = require("./core/assistant").assistant({
+  codex:require("./core/codex-setup").setup(codexPaths),
   file:path.join(path.dirname(windowStateFile()),"review-assistant.json"),
   workspace:dataRoot,reviews,enqueue:enqueueStorage,version:app.getVersion()
 });
 app.on("before-quit",assistant.stop);
 ipcMain.handle("assistant",async({sender},command,args)=>{
   if (sender!==fullWindow?.webContents || !partitions || !fullStateReady) throw Error("请先打开分片工作区");
+  if (command==="install" || command==="reset") {
+    const install=command==="install";
+    const result=await dialog.showMessageBox(fullWindow,{
+      type:"question",buttons:["取消",install?"开启并配置":"重置密钥"],defaultId:0,cancelId:0,
+      message:install?"开启本机 MCP 并为 Codex 配置 Daily？":"让所有旧连接密钥立即失效？",
+      detail:install?"Codex 将能读取工作资料、修改工作树、规划、归属和复盘。将保存偏好并更新以下文件，已有文件变更前在原目录备份：\n"+
+        codexPaths.config+"\n"+codexPaths.skill:"所有客户端都要重新配置。普通关闭连接无需重置密钥。"
+    });
+    if (result.response!==1) return "已取消";
+  }
   if (command==="export") {
     const result = await dialog.showOpenDialog(fullWindow,{title:"选择导出 daily-review 的目录",properties:["openDirectory","createDirectory"]});
     if (result.canceled) return "";
@@ -532,9 +554,10 @@ ipcMain.handle("assistant",async({sender},command,args)=>{
     await fs.copyFile(path.join(__dirname,"daily-review","SKILL.md"),path.join(dir,"SKILL.md"),fs.constants.COPYFILE_EXCL);
     return "已导出到 "+dir;
   }
-  if (command==="restore") {
+  if (command==="restore" || command==="restoreWork") {
     const result = await dialog.showMessageBox(fullWindow,{type:"warning",buttons:["取消","恢复"],defaultId:0,cancelId:0,
-      message:"恢复全部项目和成长复盘？当前复盘将先自动备份，工作记录保持不变。"});
+      message:command==="restoreWork" ? "撤回这批工作整理？仅还原相关归属和工作项，恢复前会自动备份。" :
+        "恢复全部项目和成长复盘？当前复盘将先自动备份，工作记录保持不变。"});
     if (result.response!==1) return "";
   }
   return enqueueStorage(async()=>{
@@ -543,7 +566,10 @@ ipcMain.handle("assistant",async({sender},command,args)=>{
       return "配置已复制，含本机密钥，请勿分享。";
     }
     if (command==="save") await assistant.configure(args);
+    if (command==="install") await assistant.install(args.preferences);
+    if (command==="reset") await assistant.reset();
     if (command==="restore") await reviews.restore(args.id,args.revision);
+    if (command==="restoreWork") await reviews.restoreWork(args.id,args.revision);
     return assistant.status();
   });
 });
@@ -705,7 +731,7 @@ app.on("second-instance", () => {
 let tray;
 // Windows 托盘图标：小球找不到时也能从这里调出窗口或退出。
 function createTray() {
-  if (process.platform !== "win32") return;
+  if (quietTest || process.platform !== "win32") return;
   tray = new Tray(path.join(__dirname, "build", "icon.ico"));
   tray.setToolTip("每日工作记录");
   tray.setContextMenu(Menu.buildFromTemplate([

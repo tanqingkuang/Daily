@@ -1,4 +1,5 @@
 const { _electron: electron } = require("playwright");
+const entryPoint = require("./electron-entry");
 const assert = require("assert");
 const fs = require("fs");
 const os = require("os");
@@ -29,9 +30,27 @@ async function selectTreeTask(page, id) {
   assert.strictEqual(await row.getAttribute("aria-pressed"), "true");
 }
 
+async function checkOnlyWindow(instance, page) {
+  const quiet = entryPoint.length > 1;
+  const target = await instance.browserWindow(page);
+  for (let retry = 0; retry < 100; retry++) {
+    const ready = await target.evaluate((win, quiet) =>
+      quiet ? win.requestedVisible : win.isVisible(), quiet);
+    if (ready) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const windows = await instance.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map(w => ({
+      id: w.id, visible: w.isVisible(), requested: w.requestedVisible, focused: w.isFocused(),
+    })));
+  if (quiet) assert(windows.every(w => !w.visible && !w.focused));
+  assert.deepStrictEqual(windows.filter(w => quiet ? w.requested : w.visible).map(w => w.id),
+    [await target.evaluate(win => win.id)]);
+}
+
 async function main() {
   const launchOptions = {
-    args: ["--disable-gpu", "--disable-software-rasterizer", `--user-data-dir=${path.join(portableDataDir, "profile")}`, "."],
+    args: ["--disable-gpu", "--disable-software-rasterizer", `--user-data-dir=${path.join(portableDataDir, "profile")}`, ...entryPoint],
     cwd: root,
     env: {
       ...process.env,
@@ -42,6 +61,7 @@ async function main() {
   };
   const electronApp = await electron.launch(launchOptions);
   const page = await electronApp.firstWindow();
+  await checkOnlyWindow(electronApp, page);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
@@ -1284,9 +1304,7 @@ async function main() {
       await autostartApp.waitForEvent("window", { predicate: isMini, timeout: 10000 });
     await mini.locator("#mini-ball").waitFor({ timeout: 10000 });
     // 页面元素可见时，原生窗口可能还在等待 ready-to-show。
-    await mini.waitForFunction(() => document.visibilityState === "visible", null, { timeout: 10000 });
-    assert.strictEqual(await autostartApp.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length), 1);
+    await checkOnlyWindow(autostartApp, mini);
   } finally {
     await autostartApp.close();
   }
@@ -1302,9 +1320,7 @@ async function main() {
     const second = require("child_process").spawn(require("electron"), launchOptions.args,
       { cwd: root, env: launchOptions.env, stdio: "ignore" });
     assert.strictEqual(await new Promise((resolve) => second.on("exit", resolve)), 0);
-    await singlePage.waitForFunction(() => document.visibilityState === "visible", null, { timeout: 10000 });
-    assert.strictEqual(await singleApp.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows().filter((window) => window.isVisible() && !window.isAlwaysOnTop()).length), 1);
+    await checkOnlyWindow(singleApp, singlePage);
   } finally {
     await singleApp.close();
   }
